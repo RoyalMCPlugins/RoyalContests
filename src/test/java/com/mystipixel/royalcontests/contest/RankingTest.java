@@ -53,7 +53,7 @@ class RankingTest {
 
     @Test
     void aBracketWithAMinimumNeedsThatManyRankedPlayers() {
-        Bracket top = new Bracket("diamond", "D", 2, 1, 5, List.of(), List.of());
+        Bracket top = new Bracket("diamond", "D", 2, 1, 5, List.of(), List.of(), com.mystipixel.royalcontests.medal.Medals.NONE);
         Bracket rest = new Bracket("bronze", "B", 100, 0, List.of(), List.of());
         List<Bracket> ladder = List.of(top, rest);
         assertEquals(rest, Ranking.bracketFor(1, 2, ladder), "1st of 2 doesn't reach a 5-player bracket");

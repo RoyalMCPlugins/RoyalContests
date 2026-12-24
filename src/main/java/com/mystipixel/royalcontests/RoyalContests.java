@@ -2,6 +2,7 @@ package com.mystipixel.royalcontests;
 
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.util.Startup;
+import com.mystipixel.royalcontests.api.RoyalContestsApi;
 import com.mystipixel.royalcontests.command.AdminCommand;
 import com.mystipixel.royalcontests.command.PlayerCommand;
 import com.mystipixel.royalcontests.config.Durations;
@@ -21,6 +22,8 @@ import com.mystipixel.royalcontests.hook.ContestExpansion;
 import com.mystipixel.royalcontests.hook.Papi;
 import com.mystipixel.royalcontests.hook.RegenZones;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
+import com.mystipixel.royalcontests.medal.MedalService;
+import com.mystipixel.royalcontests.medal.Shop;
 import com.mystipixel.royalcontests.scoring.HarvestListener;
 import com.mystipixel.royalcontests.storage.Database;
 import com.mystipixel.royalcontests.storage.RewardService;
@@ -53,6 +56,7 @@ public final class RoyalContests extends JavaPlugin {
     private CropRegistry crops;
     private EventRegistry events;
     private BracketTable brackets;
+    private Shop shop;
     private Database database;
     private StatsCache cache;
     private ContestService contests;
@@ -72,6 +76,7 @@ public final class RoyalContests extends JavaPlugin {
             this.crops = new CropRegistry(this);
             this.events = new EventRegistry(this, settings, crops);
             this.brackets = new BracketTable(this);
+            this.shop = new Shop(this);
         } catch (BadYamlException broken) {
             // the shipped files would mean another database, another schedule or other rewards
             Startup.fail(this, "Could not read the configuration", broken);
@@ -88,6 +93,7 @@ public final class RoyalContests extends JavaPlugin {
         SkyblockProfiles profiles = new SkyblockProfiles(getLogger());
         this.cache = new StatsCache(this, settings, crops, profiles);
         this.rewards = new RewardService(this, database, settings, lang, brackets, cache, profiles);
+        MedalService medals = new MedalService(this, database, cache, profiles, rewards, lang);
         rewards.reportStuck();
         rewards.retryUnsaved();
         ContestDisplay display = new ContestDisplay(settings, lang);
@@ -102,7 +108,9 @@ public final class RoyalContests extends JavaPlugin {
                     + (settings.countRegenZones() ? "count" : "don't count") + " (scoring.count-regen-zones).");
         }
         this.harvests = new HarvestListener(placed, contests, regenZones);
-        this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache, profiles);
+        this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache, profiles,
+                medals, shop);
+        RoyalContestsApi.provide(contests, medals);
 
         PluginManager plugins = getServer().getPluginManager();
         profiles.listen(this, plugins, new SkyblockProfiles.Changes() {
@@ -114,6 +122,7 @@ public final class RoyalContests extends JavaPlugin {
             @Override
             public void moved(UUID player, UUID from, UUID toPlayer, UUID to) {
                 rewards.moved(player, from, toPlayer, to);
+                medals.moved(player, from, toPlayer, to);
                 if (player.equals(toPlayer)) {
                     contests.moved(player, from, to);
                 }
@@ -122,6 +131,7 @@ public final class RoyalContests extends JavaPlugin {
             @Override
             public void lost(UUID player, UUID profile) {
                 rewards.lost(player, profile);
+                medals.lost(player, profile);
             }
         });
         if (profiles.present()) {
@@ -143,7 +153,7 @@ public final class RoyalContests extends JavaPlugin {
 
         cache.start(database);
         // a few seconds after startup, once late plugins have registered their commands
-        getServer().getScheduler().runTaskLater(this, rewards::checkCommands, 100L);
+        getServer().getScheduler().runTaskLater(this, () -> rewards.checkCommands(shop), 100L);
         contests.start();
         problems().forEach(getLogger()::warning);
         getServer().getScheduler().runTaskTimer(this, harvests::clearStale, 20L, 20L);
@@ -172,13 +182,14 @@ public final class RoyalContests extends JavaPlugin {
         crops.reload();
         events.reload();
         brackets.reload();
+        shop.reload();
         menus.reload();
         cache.restartRefresh();
         regenZones.hook(getServer().getPluginManager());
         contests.reloaded();
-        rewards.checkCommands();
+        rewards.checkCommands(shop);
         List<String> broken = new ArrayList<>();
-        for (YamlFile file : List.of(settings, lang, crops.file(), events.file(), brackets.file(), menus.file())) {
+        for (YamlFile file : List.of(settings, lang, crops.file(), events.file(), brackets.file(), shop.file(), menus.file())) {
             if (file.problem() != null) {
                 broken.add(file.problem());
             }
@@ -213,6 +224,7 @@ public final class RoyalContests extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        RoyalContestsApi.provide(null, null);
         // claims first: their put-backs then sit ahead of the results write in the database queue
         if (rewards != null) {
             rewards.shutdown();

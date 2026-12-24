@@ -12,6 +12,8 @@
 #
 # commands : console commands run when the reward is CLAIMED
 # messages : lines sent to the player when they claim it
+# medals   : gold, silver and bronze medals added when they claim it, for the shop in
+#            shop.yml and for other plugins
 # Placeholders: %player% %uuid% %crop% (id) %crop_name% %score% %position%
 #               %participants% %bracket%
 # Rewards are saved with their commands filled in (the player's name on claim), so
@@ -40,6 +42,8 @@ brackets:
       - "minecraft:give %player% minecraft:diamond 5"
       - "minecraft:give %player% minecraft:golden_carrot 16"
     messages: []
+    medals:
+      gold: 2
 
   platinum:
     display-name: "&3&lPLATINUM"
@@ -50,6 +54,9 @@ brackets:
       - "minecraft:give %player% minecraft:diamond 3"
       - "minecraft:give %player% minecraft:golden_carrot 12"
     messages: []
+    medals:
+      gold: 1
+      silver: 1
 
   gold:
     display-name: "&6&lGOLD"
@@ -60,6 +67,8 @@ brackets:
       - "minecraft:give %player% minecraft:gold_ingot 8"
       - "minecraft:give %player% minecraft:golden_carrot 8"
     messages: []
+    medals:
+      gold: 1
 
   silver:
     display-name: "&f&lSILVER"
@@ -68,6 +77,8 @@ brackets:
       - "minecraft:give %player% minecraft:iron_ingot 8"
       - "minecraft:give %player% minecraft:golden_carrot 4"
     messages: []
+    medals:
+      silver: 1
 
   bronze:
     display-name: "&c&lBRONZE"
@@ -76,6 +87,8 @@ brackets:
       - "minecraft:give %player% minecraft:copper_ingot 8"
       - "minecraft:give %player% minecraft:golden_carrot 2"
     messages: []
+    medals:
+      bronze: 1
 
   participation:
     display-name: "&7Participation"

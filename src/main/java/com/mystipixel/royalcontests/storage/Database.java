@@ -1,6 +1,7 @@
 package com.mystipixel.royalcontests.storage;
 
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
+import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
@@ -51,6 +52,10 @@ public final class Database {
      * give it back.
      */
     public static final int LOST = 3;
+    /** {@link #buy}: nothing was bought, the player has too few medals. */
+    public static final int TOO_FEW_MEDALS = -1;
+    /** {@link #buy}: nothing was bought, the player has had as many as they may. */
+    public static final int LIMIT_REACHED = -2;
     /** Longest id the MySQL columns hold: brackets, then events and crops. */
     public static final int MAX_BRACKET_ID = 32;
     public static final int MAX_EVENT_OR_CROP_ID = 64;
@@ -117,6 +122,13 @@ public final class Database {
                     + "score BIGINT NOT NULL, position INT NOT NULL, participants INT NOT NULL, "
                     + "bracket VARCHAR(32), finished_at BIGINT NOT NULL)");
             addColumn(c, s, "pending_rewards", "profile", "VARCHAR(36)");
+            // profile is '' without RoyalSkyblock
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS medals ("
+                    + "uuid VARCHAR(36) NOT NULL, profile VARCHAR(36) NOT NULL, gold INT NOT NULL DEFAULT 0, "
+                    + "silver INT NOT NULL DEFAULT 0, bronze INT NOT NULL DEFAULT 0, PRIMARY KEY (uuid, profile))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS medal_purchases ("
+                    + "uuid VARCHAR(36) NOT NULL, profile VARCHAR(36) NOT NULL, item VARCHAR(64) NOT NULL, "
+                    + "bought INT NOT NULL DEFAULT 0, PRIMARY KEY (uuid, profile, item))");
             // leaderboards sort player_stats by crop and best, and look up each leader's latest name by uuid
             if (!mysql) {
                 s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_rewards_uuid ON pending_rewards(uuid, claimed)");
@@ -309,20 +321,41 @@ public final class Database {
 
     private List<Recorded> recordOnce(Connection c, List<Placing> placings, ToIntFunction<String> bracketRank)
             throws SQLException {
-        List<Recorded> out = new ArrayList<>(placings.size());
-        c.setAutoCommit(false);
-        try {
+        return transaction(c, () -> {
+            List<Recorded> out = new ArrayList<>(placings.size());
             for (Placing placing : placings) {
                 out.add(record(c, placing.result(), placing.reward(), bracketRank));
             }
+            return out;
+        });
+    }
+
+    private interface Work<T> {
+        T run() throws SQLException;
+    }
+
+    /** All of it or nothing. {@link Undone} takes it all back without being an error. */
+    private static <T> T transaction(Connection c, Work<T> work) throws SQLException {
+        c.setAutoCommit(false);
+        try {
+            T out = work.run();
             c.commit();
+            return out;
         } catch (SQLException | RuntimeException failed) {
             c.rollback();
             throw failed;
         } finally {
             c.setAutoCommit(true);
         }
-        return out;
+    }
+
+    private static final class Undone extends RuntimeException {
+        private final int why;
+
+        Undone(int why) {
+            super(null, null, false, false);
+            this.why = why;
+        }
     }
 
     /** Run a task on the database worker, after everything already queued. */
@@ -501,6 +534,175 @@ public final class Database {
         });
     }
 
+    private static String key(UUID profile) {
+        return profile == null ? "" : profile.toString();
+    }
+
+    /** A player's medals, per profile; the null key is for those on no profile. */
+    public CompletableFuture<Map<UUID, Medals>> medals(UUID player) {
+        return submit("loading medals", c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT * FROM medals WHERE uuid = ?")) {
+                ps.setString(1, player.toString());
+                Map<UUID, Medals> out = new HashMap<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.put(uuid(rs.getString("profile")),
+                                new Medals(rs.getInt("gold"), rs.getInt("silver"), rs.getInt("bronze")));
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
+    /** Add medals, or take them with negative amounts: all of them, or none when one would go below zero. */
+    public CompletableFuture<Boolean> changeMedals(UUID player, UUID profile, Medals by) {
+        return submit("changing medals", c -> transaction(c, () -> changeMedals(c, player, profile, by)));
+    }
+
+    // one conditional update, so two servers can't spend the same medal
+    private boolean changeMedals(Connection c, UUID player, UUID profile, Medals by) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement((mysql ? "INSERT IGNORE" : "INSERT OR IGNORE")
+                + " INTO medals (uuid, profile) VALUES (?, ?)")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, key(profile));
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement("UPDATE medals SET gold = gold + ?, silver = silver + ?, "
+                + "bronze = bronze + ? WHERE uuid = ? AND profile = ? AND gold + ? >= 0 AND silver + ? >= 0 AND bronze + ? >= 0")) {
+            ps.setInt(1, by.gold());
+            ps.setInt(2, by.silver());
+            ps.setInt(3, by.bronze());
+            ps.setString(4, player.toString());
+            ps.setString(5, key(profile));
+            ps.setInt(6, by.gold());
+            ps.setInt(7, by.silver());
+            ps.setInt(8, by.bronze());
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /**
+     * Take the price and store the purchase as a reward to claim, in one transaction.
+     *
+     * @param limit how many of the item the player may ever buy on this profile; 0 for no limit
+     * @return the reward's id, or {@link #TOO_FEW_MEDALS} or {@link #LIMIT_REACHED}
+     */
+    public CompletableFuture<Integer> buy(PendingReward purchase, String item, Medals price, int limit) {
+        return submit("buying from the medal shop", c -> {
+            try {
+                return transaction(c, () -> {
+                    if (!changeMedals(c, purchase.player(), purchase.profile(), price.negated())) {
+                        throw new Undone(TOO_FEW_MEDALS);
+                    }
+                    addPurchases(c, purchase.player(), purchase.profile(), item, 0);
+                    try (PreparedStatement ps = c.prepareStatement("UPDATE medal_purchases SET bought = bought + 1 "
+                            + "WHERE uuid = ? AND profile = ? AND item = ? AND (? = 0 OR bought < ?)")) {
+                        ps.setString(1, purchase.player().toString());
+                        ps.setString(2, key(purchase.profile()));
+                        ps.setString(3, item);
+                        ps.setInt(4, limit);
+                        ps.setInt(5, limit);
+                        if (ps.executeUpdate() != 1) {
+                            throw new Undone(LIMIT_REACHED);
+                        }
+                    }
+                    return insertReward(c, purchase);
+                });
+            } catch (Undone undone) {
+                return undone.why;
+            }
+        });
+    }
+
+    private void addPurchases(Connection c, UUID player, UUID profile, String item, int count) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO medal_purchases (uuid, profile, item, bought) "
+                + "VALUES (?, ?, ?, ?) " + (mysql ? "ON DUPLICATE KEY UPDATE bought = bought + VALUES(bought)"
+                : "ON CONFLICT(uuid, profile, item) DO UPDATE SET bought = bought + excluded.bought"))) {
+            ps.setString(1, player.toString());
+            ps.setString(2, key(profile));
+            ps.setString(3, item);
+            ps.setInt(4, count);
+            ps.executeUpdate();
+        }
+    }
+
+    /** How often a player has bought each shop item on this profile. */
+    public CompletableFuture<Map<String, Integer>> purchases(UUID player, UUID profile) {
+        return submit("loading medal shop purchases", c -> purchases(c, player, profile));
+    }
+
+    private static Map<String, Integer> purchases(Connection c, UUID player, UUID profile) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT item, bought FROM medal_purchases WHERE uuid = ? AND profile = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, key(profile));
+            Map<String, Integer> out = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.put(rs.getString("item"), rs.getInt("bought"));
+                }
+            }
+            return out;
+        }
+    }
+
+    /**
+     * Medals follow their profile like rewards do. What was bought counts on the new profile only when it is
+     * the same player's: their limits stay theirs. Safe to repeat.
+     */
+    public CompletableFuture<Void> moveMedals(UUID player, UUID from, UUID toPlayer, UUID to) {
+        return submit("moving medals to another profile", c -> transaction(c, () -> {
+            Medals had = takeAll(c, player, from);
+            if (!had.isNone()) {
+                changeMedals(c, toPlayer, to, had);
+            }
+            if (player.equals(toPlayer)) {
+                for (Map.Entry<String, Integer> bought : purchases(c, player, from).entrySet()) {
+                    addPurchases(c, player, to, bought.getKey(), bought.getValue());
+                }
+            }
+            forgetPurchases(c, player, from);
+            return null;
+        }));
+    }
+
+    /** The profile is gone, and its medals with it. Returns how many there were. */
+    public CompletableFuture<Medals> loseMedals(UUID player, UUID profile) {
+        return submit("dropping a profile's medals", c -> transaction(c, () -> {
+            forgetPurchases(c, player, profile);
+            return takeAll(c, player, profile);
+        }));
+    }
+
+    private Medals takeAll(Connection c, UUID player, UUID profile) throws SQLException {
+        Medals had = Medals.NONE;
+        try (PreparedStatement ps = c.prepareStatement("SELECT gold, silver, bronze FROM medals WHERE uuid = ? "
+                + "AND profile = ?" + (mysql ? " FOR UPDATE" : ""))) {
+            ps.setString(1, player.toString());
+            ps.setString(2, key(profile));
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    had = new Medals(rs.getInt("gold"), rs.getInt("silver"), rs.getInt("bronze"));
+                }
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM medals WHERE uuid = ? AND profile = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, key(profile));
+            ps.executeUpdate();
+        }
+        return had;
+    }
+
+    private static void forgetPurchases(Connection c, UUID player, UUID profile) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM medal_purchases WHERE uuid = ? AND profile = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, key(profile));
+            ps.executeUpdate();
+        }
+    }
+
     /**
      * Give the rewards a player has waiting on one profile to a player on another: a coop member who left and
      * was paid out, or one whose things were claimed by the coop. Safe to repeat.
@@ -542,9 +744,18 @@ public final class Database {
         return move("claiming a reward", id, player, UNCLAIMED, PAYING);
     }
 
-    /** A taken reward's commands have run: it is claimed for good. True if it was being paid. */
-    public CompletableFuture<Boolean> paid(int id, UUID player) {
-        return move("finishing a claim", id, player, PAYING, CLAIMED);
+    /**
+     * A taken reward's commands have run: it is claimed for good, and its medals are added in the same
+     * transaction. True if it was being paid.
+     */
+    public CompletableFuture<Boolean> paid(int id, UUID player, UUID profile, Medals medals) {
+        return submit("finishing a claim", c -> transaction(c, () -> {
+            boolean done = move(c, id, player, PAYING, CLAIMED);
+            if (done && !medals.isNone()) {
+                changeMedals(c, player, profile, medals);
+            }
+            return done;
+        }));
     }
 
     /** Put a taken reward back, when its commands did not run. True if it was being paid. */
@@ -553,16 +764,18 @@ public final class Database {
     }
 
     private CompletableFuture<Boolean> move(String what, int id, UUID player, int from, int to) {
-        return submit(what, c -> {
-            try (PreparedStatement ps = c.prepareStatement(
-                    "UPDATE pending_rewards SET claimed = ? WHERE id = ? AND uuid = ? AND claimed = ?")) {
-                ps.setInt(1, to);
-                ps.setInt(2, id);
-                ps.setString(3, player.toString());
-                ps.setInt(4, from);
-                return ps.executeUpdate() == 1;
-            }
-        });
+        return submit(what, c -> move(c, id, player, from, to));
+    }
+
+    private static boolean move(Connection c, int id, UUID player, int from, int to) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE pending_rewards SET claimed = ? WHERE id = ? AND uuid = ? AND claimed = ?")) {
+            ps.setInt(1, to);
+            ps.setInt(2, id);
+            ps.setString(3, player.toString());
+            ps.setInt(4, from);
+            return ps.executeUpdate() == 1;
+        }
     }
 
     /** A reward cut off mid-claim by a crash: staff decide whether it was paid. */

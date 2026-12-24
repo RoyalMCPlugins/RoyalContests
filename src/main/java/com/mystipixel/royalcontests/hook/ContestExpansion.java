@@ -28,7 +28,7 @@ import java.util.Locale;
  *   active, state, event, crops, time_left
  *   crop, score, position, participants, bracket        (the viewer's current entry)
  *   next_event, next_crops, next_in
- *   unclaimed
+ *   unclaimed, medals_gold, medals_silver, medals_bronze
  *   pb_&lt;crop&gt;, total_&lt;crop&gt;, contests_&lt;crop&gt;, best_bracket_&lt;crop&gt;
  *   top_&lt;crop&gt;_&lt;n&gt;_name, top_&lt;crop&gt;_&lt;n&gt;_score
  * </pre>
@@ -118,6 +118,10 @@ public final class ContestExpansion extends PlaceholderExpansion {
         switch (key) {
             case "unclaimed":
                 return String.valueOf(cache.unclaimed(player.getUniqueId()));
+            case "medals_gold":
+            case "medals_silver":
+            case "medals_bronze":
+                return String.valueOf(cache.medals(player.getUniqueId()).get(key.substring("medals_".length())));
             case "crop":
             case "score":
             case "position":

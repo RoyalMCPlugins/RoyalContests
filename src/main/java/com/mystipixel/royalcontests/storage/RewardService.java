@@ -7,6 +7,8 @@ import com.mystipixel.royalcontests.contest.Bracket;
 import com.mystipixel.royalcontests.contest.BracketTable;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.Result;
+import com.mystipixel.royalcontests.medal.Medals;
+import com.mystipixel.royalcontests.medal.Shop;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
@@ -33,6 +35,9 @@ import java.util.function.Consumer;
 public final class RewardService {
 
     private static final String MESSAGE_PREFIX = "[message] ";
+    private static final String MEDALS_PREFIX = "[medals] ";
+    /** The bracket id of a medal shop purchase; in capitals, which bracket ids never are. */
+    public static final String SHOP = "SHOP";
 
     private final Plugin plugin;
     private final Database database;
@@ -268,7 +273,33 @@ public final class RewardService {
         for (String message : bracket.messages()) {
             out.add(MESSAGE_PREFIX + Text.fill(message, placeholders).replace("||", "|"));
         }
+        if (!bracket.medals().isNone()) {
+            out.add(MEDALS_PREFIX + bracket.medals().store());
+        }
         return out;
+    }
+
+    /** The medals a reward holds. */
+    public static Medals medals(PendingReward reward) {
+        for (String action : reward.actions()) {
+            if (action.startsWith(MEDALS_PREFIX)) {
+                return Medals.parse(action.substring(MEDALS_PREFIX.length()));
+            }
+        }
+        return Medals.NONE;
+    }
+
+    /** What a medal shop purchase is stored as: a reward like any other, claimed straight away. */
+    public PendingReward purchase(Player player, Shop.Item item, UUID profile) {
+        List<String> actions = new ArrayList<>();
+        for (String command : item.commands()) {
+            actions.add(command.replace("||", "|"));
+        }
+        for (String message : item.messages()) {
+            actions.add(MESSAGE_PREFIX + message.replace("||", "|"));
+        }
+        return new PendingReward(-1, player.getUniqueId(), player.getName(), lang.raw("shop-source"), "", 0, 0,
+                SHOP, item.name(), 0, 0, actions, System.currentTimeMillis(), profile);
     }
 
     /** Whether the player is on the profile the reward was earned on (always, without RoyalSkyblock). */
@@ -345,15 +376,20 @@ public final class RewardService {
                 putBack(owner, reward, player, done);
                 return;
             }
-            database.paid(id, owner).whenComplete((finished, finishError) -> {
+            Medals medals = medals(reward);
+            database.paid(id, owner, profiles.active(owner), medals).whenComplete((finished, finishError) -> {
                 if (finishError != null || !Boolean.TRUE.equals(finished)) {
                     plugin.getLogger().warning("Reward #" + id + " of " + player.getName() + " was given, but could"
                             + " not be marked as claimed; it stays out of the claim menu. Once the database"
-                            + " works, run /royalcontests rewards paid " + id + ".");
+                            + " works, run /royalcontests rewards paid " + id + "."
+                            + (medals.isNone() ? "" : " Its medals were not added."));
                 }
             });
             claiming.remove(id);
             outcome.sendMessages(player);
+            if (!medals.isNone()) {
+                lang.send(player, "medals-earned", "%medals%", medals.describe(lang));
+            }
             cache.invalidate(owner);
             settings.playSound(player, "claim");
             lang.send(player, "reward-claimed", "%bracket%", reward.bracketDisplay(),
@@ -468,7 +504,7 @@ public final class RewardService {
                 messages.add(line.substring(MESSAGE_PREFIX.length()));
                 continue;
             }
-            if (line.isBlank()) {
+            if (line.isBlank() || line.startsWith(MEDALS_PREFIX)) {
                 continue;
             }
             commands++;
@@ -492,18 +528,25 @@ public final class RewardService {
     }
 
     /**
-     * Warn about bracket commands no plugin provides, so a broken reward shows up in the log before a
-     * player claims it. Run it after the server has finished loading, since some plugins register
-     * their commands late.
+     * Warn about bracket and shop commands no plugin provides, so a broken reward shows up in the log before
+     * a player claims it. Run it after the server has finished loading, since some plugins register their
+     * commands late.
      */
-    public void checkCommands() {
+    public void checkCommands(Shop shop) {
         for (Bracket bracket : brackets.all()) {
-            for (String root : missingRoots(bracket.commands(),
-                    name -> Bukkit.getCommandMap().getCommand(name) != null)) {
-                plugin.getLogger().warning("Bracket '" + bracket.id() + "' runs /" + root
-                        + ", but no plugin provides that command; players who claim it would get nothing."
-                        + " Fix brackets.yml and run /royalcontests reload.");
+            checkCommands("Bracket '" + bracket.id() + "'", bracket.commands(), "brackets.yml");
+        }
+        if (shop.isOpen()) {
+            for (Shop.Item item : shop.items()) {
+                checkCommands("Shop item '" + item.id() + "'", item.commands(), "shop.yml");
             }
+        }
+    }
+
+    private void checkCommands(String what, List<String> commands, String file) {
+        for (String root : missingRoots(commands, name -> Bukkit.getCommandMap().getCommand(name) != null)) {
+            plugin.getLogger().warning(what + " runs /" + root + ", but no plugin provides that command; players"
+                    + " who claim it would get nothing. Fix " + file + " and run /royalcontests reload.");
         }
     }
 

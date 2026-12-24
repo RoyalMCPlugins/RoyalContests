@@ -18,7 +18,7 @@ commands:
     aliases: [jacobscontest, jc, rc]
   contests:
     description: The contest hub — current contest, rewards, stats, calendar and leaderboards.
-    usage: /contests [claim|stats|calendar|top]
+    usage: /contests [claim|stats|calendar|top|shop]
     permission: royalcontests.menu
 permissions:
   royalcontests.admin:

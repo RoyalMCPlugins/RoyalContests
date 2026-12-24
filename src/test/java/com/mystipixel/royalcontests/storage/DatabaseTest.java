@@ -4,6 +4,7 @@ import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.contest.Contest;
 import com.mystipixel.royalcontests.contest.ContestEvent;
 import com.mystipixel.royalcontests.contest.Rules;
+import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.Result;
 import org.bukkit.plugin.Plugin;
@@ -85,7 +86,7 @@ class DatabaseTest {
         assertEquals(1, database.pending(player).join().size(), "put back, it can be claimed again");
 
         assertTrue(database.claim(id, player).join());
-        assertTrue(database.paid(id, player).join());
+        assertTrue(database.paid(id, player, null, Medals.NONE).join());
         assertFalse(database.unclaim(id, player).join(), "a paid reward is never put back");
         assertEquals(0, database.pending(player).join().size());
         assertEquals(0, database.stuck().join().size());
@@ -231,5 +232,65 @@ class DatabaseTest {
                 database.close();
             }
         }
+    }
+
+    private PendingReward purchase(UUID profile) {
+        return new PendingReward(-1, player, "Steve", "Shop", "", 0, 0, RewardService.SHOP, "Hoe", 0, 0,
+                List.of("say hoe"), 1_000L, profile);
+    }
+
+    @Test
+    void medalsNeverGoBelowZero() {
+        assertTrue(database.changeMedals(player, null, new Medals(1, 2, 0)).join());
+        assertFalse(database.changeMedals(player, null, new Medals(-1, -1, -1)).join(), "all of the price or nothing");
+        assertEquals(new Medals(1, 2, 0), database.medals(player).join().get(null));
+        assertTrue(database.changeMedals(player, null, new Medals(-1, -1, 0)).join());
+        assertEquals(new Medals(0, 1, 0), database.medals(player).join().get(null));
+    }
+
+    @Test
+    void aClaimAddsItsMedalsOnce() {
+        int id = recordOne();
+        assertFalse(database.paid(id, player, null, new Medals(1, 0, 0)).join(), "not taken yet");
+        assertTrue(database.claim(id, player).join());
+        assertTrue(database.paid(id, player, null, new Medals(1, 0, 0)).join());
+        assertFalse(database.paid(id, player, null, new Medals(1, 0, 0)).join());
+        assertEquals(new Medals(1, 0, 0), database.medals(player).join().get(null));
+    }
+
+    @Test
+    void aPurchaseTakesItsPriceAndWaitsAsAReward() {
+        Medals price = new Medals(1, 0, 0);
+        assertEquals(Database.TOO_FEW_MEDALS, database.buy(purchase(null), "hoe", price, 1).join());
+        database.changeMedals(player, null, new Medals(3, 0, 0)).join();
+        int id = database.buy(purchase(null), "hoe", price, 1).join();
+        assertEquals(id, database.pending(player).join().get(0).id());
+        assertEquals(Database.LIMIT_REACHED, database.buy(purchase(null), "hoe", price, 1).join());
+        assertEquals(new Medals(2, 0, 0), database.medals(player).join().get(null), "a refused purchase costs nothing");
+        assertTrue(database.buy(purchase(null), "hoe", price, 0).join() > 0, "0 is no limit");
+        assertEquals(Map.of("hoe", 2), database.purchases(player, null).join());
+        assertEquals(2, database.pending(player).join().size());
+    }
+
+    @Test
+    void medalsFollowTheirProfile() {
+        UUID coop = UUID.randomUUID();
+        UUID solo = UUID.randomUUID();
+        UUID mate = UUID.randomUUID();
+        database.changeMedals(player, coop, new Medals(2, 1, 0)).join();
+        database.changeMedals(player, solo, new Medals(1, 0, 0)).join();
+        database.buy(purchase(coop), "hoe", new Medals(1, 0, 0), 1).join();
+        for (int repeat = 0; repeat < 2; repeat++) {
+            database.moveMedals(player, coop, player, solo).join();
+        }
+        assertEquals(Map.of(solo, new Medals(2, 1, 0)), database.medals(player).join());
+        assertEquals(Map.of("hoe", 1), database.purchases(player, solo).join(), "a limit isn't dodged by moving");
+
+        database.moveMedals(player, solo, mate, solo).join();
+        assertEquals(Map.of(), database.medals(player).join());
+        assertEquals(new Medals(2, 1, 0), database.medals(mate).join().get(solo));
+        assertEquals(Map.of(), database.purchases(mate, solo).join());
+        assertEquals(new Medals(2, 1, 0), database.loseMedals(mate, solo).join());
+        assertEquals(Map.of(), database.medals(mate).join());
     }
 }

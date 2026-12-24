@@ -73,6 +73,15 @@ main:
       name: "&6Leaderboards"
       lore:
         - "&7The best score ever, per crop."
+    # Only while shop.yml is enabled. %medals%
+    shop:
+      slot: 22
+      material: emerald
+      name: "&aMedal Shop"
+      lore:
+        - "&7Your medals: %medals%"
+        - ""
+        - "&eClick to browse."
     close:
       slot: 31
       material: barrier
@@ -91,13 +100,21 @@ claim:
   title: "&8Claim Rewards"
   rows: 6
   # One per unclaimed reward (the crop's icon).
-  # %bracket% %event% %crop% %score% %position% %participants% %date%
+  # %bracket% %event% %crop% %score% %position% %participants% %date% %medals%
   entry:
     name: "%bracket% &8— &f%crop%"
     lore:
       - "&7%event%"
       - "&7Score: &6%score% &8| &7Place: &e#%position%&7/%participants%"
       - "&7Earned: &f%date%"
+      - ""
+      - "&eClick to claim."
+  # Something bought in the medal shop that couldn't be given at once. %bracket% (its name) %date%
+  entry-purchase:
+    name: "%bracket%"
+    lore:
+      - "&7%event%"
+      - "&7Bought: &f%date%"
       - ""
       - "&eClick to claim."
   # RoyalSkyblock: a reward earned on another profile. Also %profile%
@@ -140,6 +157,22 @@ stats:
       - "&7Best bracket: %bracket%"
   back:
     slot: 22
+    material: arrow
+    name: "&7Back"
+
+# The items for sale are in shop.yml, with their own name and lore.
+shop:
+  title: "&8Medal Shop"
+  rows: 4
+  # %medals%
+  balance:
+    slot: 27
+    material: gold_nugget
+    name: "&eYour medals"
+    lore:
+      - "%medals%"
+  back:
+    slot: 31
     material: arrow
     name: "&7Back"
 

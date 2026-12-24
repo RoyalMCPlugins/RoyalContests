@@ -13,6 +13,9 @@ import com.mystipixel.royalcontests.contest.Ranking;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
+import com.mystipixel.royalcontests.medal.MedalService;
+import com.mystipixel.royalcontests.medal.Medals;
+import com.mystipixel.royalcontests.medal.Shop;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
@@ -50,9 +53,14 @@ public final class Menus {
     private final RewardService rewards;
     private final StatsCache cache;
     private final SkyblockProfiles profiles;
+    private final MedalService medals;
+    private final Shop shop;
 
     public Menus(Plugin plugin, Settings settings, Lang lang, ContestService contests, CropRegistry crops,
-                 BracketTable brackets, RewardService rewards, StatsCache cache, SkyblockProfiles profiles) {
+                 BracketTable brackets, RewardService rewards, StatsCache cache, SkyblockProfiles profiles,
+                 MedalService medals, Shop shop) {
+        this.medals = medals;
+        this.shop = shop;
         this.profiles = profiles;
         this.plugin = plugin;
         this.file = YamlFile.text(plugin, "menus.yml");
@@ -113,6 +121,10 @@ public final class Menus {
         menu.set(slot(base + "stats", 21), Items.build(section(base + "stats"), Material.BOOK), this::openStats);
         menu.set(slot(base + "leaderboards", 23), Items.build(section(base + "leaderboards"), Material.GOLD_INGOT),
                 this::openLeaderboards);
+        if (shop.isOpen()) {
+            menu.set(slot(base + "shop", 22), Items.build(section(base + "shop"), Material.EMERALD,
+                    "%medals%", medals.balance(player.getUniqueId()).describe(lang)), this::openShop);
+        }
         menu.set(slot(base + "close", 31), Items.build(section(base + "close"), Material.BARRIER),
                 Player::closeInventory);
         // Optional, only when configured: leave for another plugin's menu, e.g. a server menu hub.
@@ -206,9 +218,13 @@ public final class Menus {
             PendingReward reward = list.get(i);
             boolean here = i < claimable;
             CropType crop = crops.get(reward.crop());
-            menu.set(i, Items.build(section(here ? "claim.entry" : "claim.entry-other-profile"), crop == null ? Material.WHEAT : crop.icon(), Material.WHEAT,
+            boolean bought = reward.bracket().equals(RewardService.SHOP);
+            Medals won = RewardService.medals(reward);
+            String entry = !here ? "claim.entry-other-profile" : bought ? "claim.entry-purchase" : "claim.entry";
+            Material icon = bought ? Material.CHEST : crop == null ? Material.WHEAT : crop.icon();
+            menu.set(i, Items.build(section(entry), icon, Material.WHEAT, "%medals%", won.isNone() ? "" : won.describe(lang),
                     "%bracket%", reward.bracketDisplay(), "%event%", reward.eventName(),
-                    "%crop%", crop == null ? reward.crop() : crop.displayName(),
+                    "%crop%", bought ? reward.eventName() : crop == null ? reward.crop() : crop.displayName(),
                     "%score%", String.valueOf(reward.score()), "%position%", String.valueOf(reward.position()),
                     "%participants%", String.valueOf(reward.total()), "%date%", when(reward.timestamp()),
                     "%profile%", names.getOrDefault(reward.profile(), lang.raw("other-profile"))), !here ? null :
@@ -225,6 +241,44 @@ public final class Menus {
                     }));
         }
         menu.set(slot("claim.back", menu.size() - 5), Items.build(section("claim.back"), Material.ARROW), this::openMain);
+        finish(menu, player);
+    }
+
+    public void openShop(Player player) {
+        if (!shop.isOpen()) {
+            lang.send(player, "shop-closed");
+            return;
+        }
+        UUID id = player.getUniqueId();
+        rewards.database().purchases(id, profiles.active(id)).thenAccept(bought -> {
+            if (plugin.isEnabled()) {
+                Bukkit.getScheduler().runTask(plugin, () -> showShop(player, bought));
+            }
+        });
+    }
+
+    private void showShop(Player player, Map<String, Integer> bought) {
+        if (!player.isOnline()) {
+            return;
+        }
+        Menu menu = menu("shop", 4);
+        int slot = 0;
+        for (Shop.Item item : shop.items()) {
+            if (slot >= menu.size() - 9) {
+                break;
+            }
+            menu.set(slot++, Items.build(item.section(), Material.EMERALD, "%price%", item.price().describe(lang),
+                    "%bought%", String.valueOf(bought.getOrDefault(item.id(), 0)),
+                    "%limit%", item.limit() == 0 ? lang.raw("shop-no-limit") : String.valueOf(item.limit())),
+                    who -> medals.buy(who, item, () -> {
+                        if (menu.isOpenFor(who)) {
+                            openShop(who);
+                        }
+                    }));
+        }
+        menu.set(slot("shop.balance", menu.size() - 9), Items.build(section("shop.balance"), Material.GOLD_NUGGET,
+                "%medals%", medals.balance(player.getUniqueId()).describe(lang)), null);
+        menu.set(slot("shop.back", menu.size() - 5), Items.build(section("shop.back"), Material.ARROW), this::openMain);
         finish(menu, player);
     }
 

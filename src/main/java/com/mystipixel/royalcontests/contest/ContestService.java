@@ -1,5 +1,8 @@
 package com.mystipixel.royalcontests.contest;
 
+import com.mystipixel.royalcontests.api.ContestEndEvent;
+import com.mystipixel.royalcontests.api.ContestScoreEvent;
+import com.mystipixel.royalcontests.api.ContestStartEvent;
 import com.mystipixel.royalcontests.config.Durations;
 import com.mystipixel.royalcontests.config.Lang;
 import com.mystipixel.royalcontests.config.Settings;
@@ -84,6 +87,8 @@ public final class ContestService implements Listener {
     // interval slots due before this never run
     private long notBefore = Long.MIN_VALUE;
     private long lastSave;
+    // the contest whose start other plugins have been told of
+    private Contest told;
     // the schedule settings in use, to tell whether a reload changed them
     private String schedule = "";
     private long breakAnchor;
@@ -276,6 +281,10 @@ public final class ContestService implements Listener {
     }
 
     private void tickRunning(long now) {
+        tellStarted();   // one resumed after a crash: the plugins listening are enabled by now
+        if (contest == null) {
+            return;
+        }
         if (contest.rules().scoring() == Settings.Scoring.PLACEHOLDER) {
             pollPlaceholders(contest);
         }
@@ -427,6 +436,14 @@ public final class ContestService implements Listener {
                 settings.playSound(player, "start");
             }
         }
+        tellStarted();
+    }
+
+    private void tellStarted() {
+        if (told != contest) {
+            told = contest;
+            new ContestStartEvent(contest.id(), contest.event().id(), contest.crops(), contest.endAt()).callEvent();
+        }
     }
 
     /** End the running contest and pay it out. Returns false if none is running. */
@@ -529,6 +546,9 @@ public final class ContestService implements Listener {
             }
         }
         rewards.record(placings, rules.brackets(), running, shuttingDown);
+        new ContestEndEvent(ended.id(), ended.event().id(), placings.stream().map(RewardService.Placing::result)
+                .map(r -> new ContestEndEvent.Placement(r.player(), r.playerName(), r.crop(), r.score(), r.position(),
+                        r.total(), r.bracket())).toList()).callEvent();
         if (!shuttingDown) {
             for (Player player : Bukkit.getOnlinePlayers()) {
                 if (audience(ended.event()).test(player)) {
@@ -595,10 +615,18 @@ public final class ContestService implements Listener {
             return null;
         }
         entry.harvested(now);
-        if (!byPlaceholder) {
-            entry.add(points);
+        if (!byPlaceholder && points > 0) {
+            award(player, entry, points);
         }
         return entry;
+    }
+
+    /** Add points to an entry of the running contest, unless another plugin changes or cancels them. */
+    public void award(Player player, Participant entry, long points) {
+        ContestScoreEvent event = new ContestScoreEvent(player, entry.crop(), entry.score(), points);
+        if (points > 0 && event.callEvent()) {
+            entry.add(event.getPoints());
+        }
     }
 
     private OptionalLong readPlaceholder(Player player, Rules rules, CropType crop) {
@@ -625,6 +653,11 @@ public final class ContestService implements Listener {
             plugin.getLogger().warning(player.getName() + "'s " + entry.crop() + " collection jumped by more than "
                     + "scoring.max-placeholder-gain (" + limit + ") at once; that jump was not counted. Score stays "
                     + before + ".");
+        }
+        long gain = entry.score() - before;
+        if (gain > 0) {
+            entry.setScore(before);
+            award(player, entry, gain);
         }
     }
 

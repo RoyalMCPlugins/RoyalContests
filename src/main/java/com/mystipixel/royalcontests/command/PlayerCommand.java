@@ -12,11 +12,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * {@code /contests [claim|stats|calendar|top]}: the contest hub, or straight to one of its pages.
+ * {@code /contests [claim|stats|calendar|top|shop]}: the contest hub, or straight to one of its pages.
  */
 public final class PlayerCommand implements TabExecutor {
 
-    private static final List<String> PAGES = List.of("claim", "stats", "calendar", "top");
+    private static final List<String> PAGES = List.of("claim", "stats", "calendar", "top", "shop");
 
     private final Lang lang;
     private final Menus menus;
@@ -38,6 +38,7 @@ public final class PlayerCommand implements TabExecutor {
             case "stats" -> menus.openStats(player);
             case "calendar" -> menus.openCalendar(player);
             case "top" -> menus.openLeaderboards(player);
+            case "shop" -> menus.openShop(player);
             default -> menus.openMain(player);
         }
         return true;
