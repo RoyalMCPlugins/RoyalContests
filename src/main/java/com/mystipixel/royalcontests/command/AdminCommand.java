@@ -12,7 +12,10 @@ import com.mystipixel.royalcontests.contest.Ranking;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.storage.Database;
+import com.mystipixel.royalcontests.medal.MedalService;
+import com.mystipixel.royalcontests.medal.Medals;
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -22,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
@@ -34,23 +38,33 @@ import java.util.function.Supplier;
  *   status                what is running and who is winning
  *   calendar              the next scheduled contests
  *   reload                re-read every config file (a running contest is left alone)
+ *   skip                  leave out the next scheduled contest
+ *   disqualify <player>   take a player out of this contest; again to let them back in
+ *   score <player> set|add <points> [crop]   correct an entry of this contest
+ *   medals <player> [give|take <gold|silver|bronze> <amount>]
+ *   rewards list <player> the last rewards earned under that name
+ *   rewards reissue <id>  give a claimed one once more
  *   rewards stuck         rewards a crash cut off mid-claim
  *   rewards restore|paid <id>  settle one: claimable again, or marked as given
  * </pre>
  */
 public final class AdminCommand implements TabExecutor {
 
+    private static final List<String> MEDALS = List.of("gold", "silver", "bronze");
+
     private final Lang lang;
     private final ContestService contests;
     private final EventRegistry events;
     private final CropRegistry crops;
     private final Database database;
+    private final MedalService medals;
     private final Plugin plugin;
     private final Supplier<RoyalContests.Reloaded> reload;
 
     public AdminCommand(Lang lang, ContestService contests, EventRegistry events, CropRegistry crops,
-                        Database database, Plugin plugin, Supplier<RoyalContests.Reloaded> reload) {
+                        Database database, MedalService medals, Plugin plugin, Supplier<RoyalContests.Reloaded> reload) {
         this.lang = lang;
+        this.medals = medals;
         this.plugin = plugin;
         this.database = database;
         this.contests = contests;
@@ -69,6 +83,10 @@ public final class AdminCommand implements TabExecutor {
             case "status" -> status(sender);
             case "calendar" -> calendar(sender);
             case "rewards" -> rewards(sender, args);
+            case "skip" -> skip(sender);
+            case "disqualify" -> disqualify(sender, args);
+            case "score" -> score(sender, args);
+            case "medals" -> medals(sender, args);
             case "reload" -> {
                 RoyalContests.Reloaded done = reload.get();
                 if (done.broken().isEmpty()) {
@@ -139,6 +157,140 @@ public final class AdminCommand implements TabExecutor {
         }
     }
 
+    private void skip(CommandSender sender) {
+        ContestService.Planned skipped = contests.skipNext();
+        if (skipped == null) {
+            lang.send(sender, "admin-skip-none");
+            return;
+        }
+        lang.send(sender, "admin-skipped", "%event%", skipped.event().displayName(),
+                "%time%", Durations.format(skipped.startAt() - System.currentTimeMillis()));
+    }
+
+    // someone in the contest, who may have left the server, or anyone online
+    private UUID find(String name) {
+        Contest contest = contests.contest();
+        for (String crop : contest == null ? List.<String>of() : contest.crops()) {
+            for (Participant entry : contest.entries(crop)) {
+                if (entry.name().equalsIgnoreCase(name)) {
+                    return entry.player();
+                }
+            }
+        }
+        Player online = Bukkit.getPlayerExact(name);
+        return online == null ? null : online.getUniqueId();
+    }
+
+    private void disqualify(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            lang.sendPlain(sender, "admin-help");
+            return;
+        }
+        UUID player = find(args[1]);
+        Boolean out = player == null ? null : contests.toggleDisqualified(player);
+        if (contests.contest() == null) {
+            lang.send(sender, "admin-nothing-running");
+        } else if (out == null) {
+            lang.send(sender, "admin-unknown-player", "%player%", args[1]);
+        } else {
+            lang.send(sender, out ? "admin-disqualified" : "admin-requalified", "%player%", args[1]);
+        }
+    }
+
+    private void score(CommandSender sender, String[] args) {
+        Long points = args.length < 4 ? null : number(args[3]);
+        boolean add = args.length > 2 && args[2].equalsIgnoreCase("add");
+        if (points == null || !add && !args[2].equalsIgnoreCase("set")) {
+            lang.sendPlain(sender, "admin-help");
+            return;
+        }
+        Contest contest = contests.contest();
+        if (contest == null) {
+            lang.send(sender, "admin-nothing-running");
+            return;
+        }
+        UUID player = find(args[1]);
+        Participant entry = player == null ? null
+                : args.length > 4 ? contest.entry(player, args[4].toLowerCase(Locale.ROOT)) : contest.bestOf(player);
+        if (entry == null) {
+            lang.send(sender, "admin-no-entry", "%player%", args[1]);
+            return;
+        }
+        entry.setScore(add ? entry.score() + points : points);
+        contests.scoreEdited();
+        lang.send(sender, "admin-score-changed", "%player%", entry.name(), "%score%", String.valueOf(entry.score()),
+                "%crop%", contests.cropName(contest, entry.crop()));
+    }
+
+    private void medals(CommandSender sender, String[] args) {
+        Player player = args.length < 2 ? null : Bukkit.getPlayerExact(args[1]);
+        if (player == null) {
+            lang.send(sender, "admin-unknown-player", "%player%", args.length < 2 ? "" : args[1]);
+            return;
+        }
+        if (args.length == 2) {
+            lang.send(sender, "admin-medals", "%player%", player.getName(),
+                    "%medals%", medals.balance(player.getUniqueId()).describe(lang));
+            return;
+        }
+        boolean give = args[2].equalsIgnoreCase("give");
+        Long typed = args.length < 5 ? null : number(args[4]);
+        String medal = args.length < 5 ? "" : args[3].toLowerCase(Locale.ROOT);
+        if (typed == null || typed < 1 || typed > 1_000_000 || !MEDALS.contains(medal)
+                || !give && !args[2].equalsIgnoreCase("take")) {
+            lang.sendPlain(sender, "admin-help");
+            return;
+        }
+        int amount = typed.intValue();
+        Medals by = new Medals(medal.equals("gold") ? amount : 0, medal.equals("silver") ? amount : 0,
+                medal.equals("bronze") ? amount : 0);
+        (give ? medals.give(player.getUniqueId(), by) : medals.take(player.getUniqueId(), by)).thenAccept(done ->
+                lang.send(sender, !done ? "admin-medals-failed" : give ? "admin-medals-given" : "admin-medals-taken",
+                        "%player%", player.getName(), "%medals%", by.describe(lang)));
+    }
+
+    private static Long number(String raw) {
+        try {
+            return Long.valueOf(raw);
+        } catch (NumberFormatException notNumber) {
+            return null;
+        }
+    }
+
+    private void listRewards(CommandSender sender, String name) {
+        database.rewardsOf(name, 10).whenComplete((rewards, error) -> onMain(() -> {
+            if (error != null) {
+                lang.send(sender, "admin-rewards-error");
+            } else if (rewards.isEmpty()) {
+                lang.send(sender, "admin-rewards-none", "%player%", name);
+            } else {
+                for (Database.RewardLine r : rewards) {
+                    lang.sendPlain(sender, "admin-rewards-line", "%id%", String.valueOf(r.id()), "%player%", r.playerName(),
+                            "%bracket%", r.bracket(), "%event%", r.eventName(),
+                            "%ago%", Durations.format(System.currentTimeMillis() - r.timestamp()),
+                            "%state%", switch (r.state()) {
+                                case Database.UNCLAIMED -> lang.raw("reward-state-waiting");
+                                case Database.PAYING -> lang.raw("reward-state-stuck");
+                                case Database.LOST -> lang.raw("reward-state-lost");
+                                default -> lang.raw("reward-state-claimed");
+                            });
+                }
+            }
+        }));
+    }
+
+    private void reissue(CommandSender sender, int id) {
+        database.reissue(id).whenComplete((fresh, error) -> onMain(() -> {
+            if (error != null) {
+                lang.send(sender, "admin-rewards-error");
+            } else if (fresh < 0) {
+                lang.send(sender, "admin-rewards-not-claimed", "%id%", String.valueOf(id));
+            } else {
+                lang.send(sender, "admin-rewards-reissued", "%id%", String.valueOf(id), "%new%", String.valueOf(fresh));
+            }
+        }));
+    }
+
     private void rewards(CommandSender sender, String[] args) {
         String action = args.length < 2 ? "stuck" : args[1].toLowerCase(Locale.ROOT);
         if (action.equals("stuck")) {
@@ -156,8 +308,12 @@ public final class AdminCommand implements TabExecutor {
             }));
             return;
         }
+        if (action.equals("list") && args.length > 2) {
+            listRewards(sender, args[2]);
+            return;
+        }
         boolean restore = action.equals("restore");
-        if ((!restore && !action.equals("paid")) || args.length < 3) {
+        if ((!restore && !action.equals("paid") && !action.equals("reissue")) || args.length < 3) {
             lang.sendPlain(sender, "admin-help");
             return;
         }
@@ -166,6 +322,10 @@ public final class AdminCommand implements TabExecutor {
             id = Integer.parseInt(args[2]);
         } catch (NumberFormatException notNumber) {
             lang.sendPlain(sender, "admin-help");
+            return;
+        }
+        if (action.equals("reissue")) {
+            reissue(sender, id);
             return;
         }
         database.settleStuck(id, restore).whenComplete((done, error) -> onMain(() -> {
@@ -202,9 +362,22 @@ public final class AdminCommand implements TabExecutor {
     public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
         List<String> options = new ArrayList<>();
         if (args.length <= 1) {
-            options.addAll(List.of("start", "stop", "cancel", "status", "calendar", "reload", "rewards"));
+            options.addAll(List.of("start", "stop", "cancel", "status", "calendar", "reload", "rewards", "skip", "disqualify", "score",
+                    "medals"));
         } else if (args[0].equalsIgnoreCase("rewards") && args.length == 2) {
-            options.addAll(List.of("stuck", "restore", "paid"));
+            options.addAll(List.of("list", "stuck", "restore", "paid", "reissue"));
+        } else if (args.length == 2 && List.of("disqualify", "score", "medals").contains(args[0].toLowerCase(Locale.ROOT))
+                || args.length == 3 && args[0].equalsIgnoreCase("rewards") && args[1].equalsIgnoreCase("list")) {
+            Bukkit.getOnlinePlayers().forEach(player -> options.add(player.getName()));
+        } else if (args[0].equalsIgnoreCase("score")) {
+            Contest contest = contests.contest();
+            if (args.length == 3) {
+                options.addAll(List.of("set", "add"));
+            } else if (args.length == 5 && contest != null) {
+                options.addAll(contest.crops());
+            }
+        } else if (args[0].equalsIgnoreCase("medals")) {
+            options.addAll(args.length == 3 ? List.of("give", "take") : args.length == 4 ? MEDALS : List.of());
         } else if (args[0].equalsIgnoreCase("start")) {
             for (ContestEvent event : events.all()) {
                 options.add(event.id());
@@ -212,7 +385,7 @@ public final class AdminCommand implements TabExecutor {
             options.add("now");
         }
         String typed = args.length == 0 ? "" : args[args.length - 1].toLowerCase(Locale.ROOT);
-        options.removeIf(option -> !option.startsWith(typed));
+        options.removeIf(option -> !option.toLowerCase(Locale.ROOT).startsWith(typed));
         return options;
     }
 }

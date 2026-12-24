@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.contest;
 
+import com.mystipixel.royalcontests.medal.Medals;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -58,5 +59,23 @@ class RankingTest {
         List<Bracket> ladder = List.of(top, rest);
         assertEquals(rest, Ranking.bracketFor(1, 2, ladder), "1st of 2 doesn't reach a 5-player bracket");
         assertEquals(top, Ranking.bracketFor(1, 5, ladder));
+    }
+
+    @Test
+    void theNextBracketIsTheScoreOfTheLastPlaceInIt() {
+        List<Bracket> ladder = List.of(DIAMOND, GOLD, BRONZE);
+        var ranking = Ranking.rank(List.of(100L, 90L, 80L, 70L, 60L, 50L, 40L, 30L, 20L, 10L), s -> s, 0, ladder);
+        assertEquals(new Ranking.Target(BRONZE, 50), Ranking.next(ranking, ranking.get(9), ladder));
+        assertEquals(new Ranking.Target(GOLD, 80), Ranking.next(ranking, ranking.get(5), ladder));
+        assertEquals(new Ranking.Target(DIAMOND, 100), Ranking.next(ranking, ranking.get(1), ladder));
+        assertNull(Ranking.next(ranking, ranking.get(0), ladder));
+    }
+
+    @Test
+    void aBoostWidensBracketsAndAddsMedals() {
+        Bracket gold = new Bracket("gold", "G", 10, 3, 5, List.of(), List.of(), new Medals(1, 0, 3));
+        Bracket all = new Bracket("all", "A", 100, 0, List.of(), List.of());
+        assertEquals(List.of(new Bracket("gold", "G", 15, 3, 5, List.of(), List.of(), new Medals(2, 0, 5)), all),
+                new Boost(1.5, 1.5).apply(List.of(gold, all)));
     }
 }

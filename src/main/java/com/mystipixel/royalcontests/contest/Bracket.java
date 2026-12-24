@@ -24,6 +24,15 @@ public record Bracket(String id, String displayName, double topPercent, int topP
         this(id, displayName, topPercent, topPositions, 0, commands, messages, Medals.NONE);
     }
 
+    /** The last place that reaches this bracket among {@code total} players; 0 when none does. */
+    public int lastPlace(int total) {
+        int place = total;
+        while (place > 0 && !reachedBy(place, total)) {
+            place--;
+        }
+        return place;
+    }
+
     public boolean reachedBy(int position, int total) {
         // a two-player contest would otherwise hand out the top brackets to everyone in it
         if (minParticipants > 0 && total < minParticipants) {

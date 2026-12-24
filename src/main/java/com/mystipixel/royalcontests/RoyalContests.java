@@ -19,6 +19,7 @@ import com.mystipixel.royalcontests.crop.PlacedBlocks;
 import com.mystipixel.royalcontests.gui.Menu;
 import com.mystipixel.royalcontests.gui.Menus;
 import com.mystipixel.royalcontests.hook.ContestExpansion;
+import com.mystipixel.royalcontests.hook.MayorPerks;
 import com.mystipixel.royalcontests.hook.Papi;
 import com.mystipixel.royalcontests.hook.RegenZones;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
@@ -26,6 +27,7 @@ import com.mystipixel.royalcontests.medal.MedalService;
 import com.mystipixel.royalcontests.medal.Shop;
 import com.mystipixel.royalcontests.scoring.HarvestListener;
 import com.mystipixel.royalcontests.storage.Database;
+import com.mystipixel.royalcontests.storage.RewardReminder;
 import com.mystipixel.royalcontests.storage.RewardService;
 import com.mystipixel.royalcontests.storage.RunningContest;
 import com.mystipixel.royalcontests.storage.StatsCache;
@@ -99,7 +101,7 @@ public final class RoyalContests extends JavaPlugin {
         ContestDisplay display = new ContestDisplay(settings, lang);
         this.running = new RunningContest(getDataFolder(), getLogger());
         this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards,
-                running, display, profiles);
+                running, display, profiles, new MayorPerks(getLogger()));
         PlacedBlocks placed = new PlacedBlocks(this, contests::tracksPlacement);
         this.regenZones = new RegenZones(getLogger());
         regenZones.hook(getServer().getPluginManager());
@@ -109,7 +111,7 @@ public final class RoyalContests extends JavaPlugin {
         }
         this.harvests = new HarvestListener(placed, contests, regenZones);
         this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache, profiles,
-                medals, shop);
+                medals, shop, events);
         RoyalContestsApi.provide(contests, medals);
 
         PluginManager plugins = getServer().getPluginManager();
@@ -141,9 +143,10 @@ public final class RoyalContests extends JavaPlugin {
         plugins.registerEvents(harvests, this);
         plugins.registerEvents(cache, this);
         plugins.registerEvents(contests, this);
+        plugins.registerEvents(new RewardReminder(this, settings, lang, cache), this);
         plugins.registerEvents(new Menu.Clicks(), this);
 
-        command("royalcontests", new AdminCommand(lang, contests, events, crops, rewards.database(), this, this::reloadAll));
+        command("royalcontests", new AdminCommand(lang, contests, events, crops, rewards.database(), medals, this, this::reloadAll));
         command("contests", new PlayerCommand(lang, menus));
 
         if (Papi.available()) {
@@ -155,11 +158,24 @@ public final class RoyalContests extends JavaPlugin {
         // a few seconds after startup, once late plugins have registered their commands
         getServer().getScheduler().runTaskLater(this, () -> rewards.checkCommands(shop), 100L);
         contests.start();
+        // a minute after startup, once results kept from last time are saved, then daily
+        getServer().getScheduler().runTaskTimer(this, this::pruneHistory, 1_200L, 1_728_000L);
         problems().forEach(getLogger()::warning);
         getServer().getScheduler().runTaskTimer(this, harvests::clearStale, 20L, 20L);
         getLogger().info("Ready: " + crops.all().size() + " crops, " + events.all().size() + " events, "
                 + brackets.all().size() + " brackets; schedule " + settings.scheduleMode().name().toLowerCase()
                 + ", scoring " + settings.scoring().name().toLowerCase() + ".");
+    }
+
+    private void pruneHistory() {
+        int days = settings.historyDays();
+        if (days > 0) {
+            database.pruneHistory(System.currentTimeMillis() - days * 86_400_000L).thenAccept(count -> {
+                if (count > 0) {
+                    getLogger().info("Dropped " + count + " contest results older than " + days + " days (history.keep-days).");
+                }
+            });
+        }
     }
 
     private void command(String name, TabExecutor executor) {

@@ -43,8 +43,9 @@ class BundledTextTest {
             found++;
             assertTrue(menus.isString(m.group(1) + ".title"), "menus.yml ships " + m.group(1) + ".title");
         }
-        assertEquals(6, found, "menus opened by Menus");
+        assertEquals(8, found, "menus opened by Menus");
         assertTrue(menus.isString("leaderboards.line"), "menus.yml ships leaderboards.line");
+        assertTrue(menus.isString("live.line"), "menus.yml ships live.line");
         assertEquals("&c(missing menu item)", menus.getString("missing-item.name"));
         assertTrue(!menus.contains("missing-item.material") && !menus.contains("missing-item.lore"),
                 "missing-item keeps the menu's own material and has no lore, as the hard-coded item did");

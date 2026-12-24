@@ -427,6 +427,36 @@ public final class Database {
                 rs.getLong("total_harvested"), rs.getInt("contests_participated"), rs.getString("best_bracket"));
     }
 
+    /** A player's latest results, newest first. */
+    public CompletableFuture<List<Result>> history(UUID player, int limit) {
+        return submit("loading contest history", c -> {
+            List<Result> out = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT * FROM contest_results WHERE uuid = ? ORDER BY finished_at DESC, id DESC LIMIT ?")) {
+                ps.setString(1, player.toString());
+                ps.setInt(2, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new Result(rs.getString("contest_id"), rs.getString("event"), rs.getString("crop"), player,
+                                rs.getString("player_name"), rs.getLong("score"), rs.getInt("position"),
+                                rs.getInt("participants"), rs.getString("bracket"), rs.getLong("finished_at")));
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    /** Forget results older than this. Personal bests and rewards are kept elsewhere. */
+    public CompletableFuture<Integer> pruneHistory(long before) {
+        return submit("dropping old contest results", c -> {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM contest_results WHERE finished_at < ?")) {
+                ps.setLong(1, before);
+                return ps.executeUpdate();
+            }
+        });
+    }
+
     public CompletableFuture<List<PlayerStats>> stats(UUID player) {
         return submit("loading stats", c -> {
             List<PlayerStats> out = new ArrayList<>();
@@ -798,6 +828,48 @@ public final class Database {
                 }
             }
             return out;
+        });
+    }
+
+    /** A stored reward as staff see it; {@code state} is {@link #UNCLAIMED}, {@link #PAYING}, ... */
+    public record RewardLine(int id, String playerName, String bracket, String eventName, long timestamp, int state) {
+    }
+
+    /** The latest rewards earned under a name, newest first. */
+    public CompletableFuture<List<RewardLine>> rewardsOf(String playerName, int limit) {
+        return submit("listing a player's rewards", c -> {
+            List<RewardLine> out = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT id, player_name, bracket_display, event_name, timestamp, "
+                    + "claimed FROM pending_rewards WHERE LOWER(player_name) = LOWER(?) ORDER BY id DESC LIMIT ?")) {
+                ps.setString(1, playerName);
+                ps.setInt(2, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new RewardLine(rs.getInt("id"), rs.getString("player_name"), rs.getString("bracket_display"),
+                                rs.getString("event_name"), rs.getLong("timestamp"), rs.getInt("claimed")));
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    /** Give a claimed reward once more, as a new one to claim. The new reward's id, or -1 if it isn't a claimed one. */
+    public CompletableFuture<Integer> reissue(int id) {
+        return submit("giving a reward again", c -> {
+            String columns = "uuid, player_name, event_name, crop, score, personal_best, bracket, bracket_display, position, "
+                    + "total_participants, commands, timestamp, profile";
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO pending_rewards (" + columns + ", claimed) SELECT "
+                    + columns + ", " + UNCLAIMED + " FROM pending_rewards WHERE id = ? AND claimed = " + CLAIMED,
+                    Statement.RETURN_GENERATED_KEYS)) {
+                ps.setInt(1, id);
+                if (ps.executeUpdate() != 1) {
+                    return -1;
+                }
+                try (ResultSet keys = ps.getGeneratedKeys()) {
+                    return keys.next() ? keys.getInt(1) : -1;
+                }
+            }
         });
     }
 

@@ -44,4 +44,32 @@ class SlotsTest {
         long firstStart = 5 * 60 * MIN + 10_000;
         assertEquals(6, hourly.next(NONE, firstStart, firstStart + 1_000, s -> 20 * MIN));
     }
+
+    @Test
+    void extraSlotsGoBetweenTheSchedulesOwn() {
+        Slots thirds = new Slots(60 * MIN, 0, ZoneOffset.UTC, 3, NONE);
+        long hour = 5 * 60 * MIN;
+        long slot = thirds.next(hour - 1, NONE, hour, s -> 10 * MIN);
+        assertEquals(hour, thirds.startOf(slot));
+        assertEquals(5, thirds.seed(slot), "the schedule's own contest is the one it was without extras");
+        slot = thirds.next(hour, NONE, hour + 10 * MIN, s -> 10 * MIN);
+        assertEquals(hour + 20 * MIN, thirds.startOf(slot));
+        assertEquals(5_001, thirds.seed(slot));
+        slot = thirds.next(hour + 40 * MIN, NONE, hour + 50 * MIN, s -> 10 * MIN);
+        assertEquals(6, thirds.seed(slot));
+    }
+
+    @Test
+    void anExtraSlotIsNeverSprungOnPlayers() {
+        long hour = 5 * 60 * MIN;
+        Slots halves = new Slots(60 * MIN, 0, ZoneOffset.UTC, 2, hour + 31 * MIN);
+        assertEquals(6, halves.seed(halves.next(hour, NONE, hour + 29 * MIN, s -> 10 * MIN)));
+    }
+
+    @Test
+    void extrasFitBetweenTheLongestContests() {
+        assertEquals(2, Slots.parts(3, 60 * MIN, 22 * MIN));
+        assertEquals(1, Slots.parts(3, 20 * MIN, 22 * MIN));
+        assertEquals(1, Slots.parts(1, 60 * MIN, 1 * MIN));
+    }
 }

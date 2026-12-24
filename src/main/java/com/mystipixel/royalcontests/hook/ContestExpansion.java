@@ -27,6 +27,8 @@ import java.util.Locale;
  * <pre>
  *   active, state, event, crops, time_left
  *   crop, score, position, participants, bracket        (the viewer's current entry)
+ *   next_bracket, next_bracket_score, next_bracket_missing
+ *   live_&lt;crop&gt;_&lt;n&gt;_name, live_&lt;crop&gt;_&lt;n&gt;_score    (the running contest)
  *   next_event, next_crops, next_in
  *   unclaimed, medals_gold, medals_silver, medals_bronze
  *   pb_&lt;crop&gt;, total_&lt;crop&gt;, contests_&lt;crop&gt;, best_bracket_&lt;crop&gt;
@@ -110,7 +112,10 @@ public final class ContestExpansion extends PlaceholderExpansion {
                 break;
         }
         if (key.startsWith("top_")) {
-            return top(key.substring(4));
+            return top(key.substring(4), false);
+        }
+        if (key.startsWith("live_")) {
+            return top(key.substring(5), true);
         }
         if (player == null) {
             return "";
@@ -127,6 +132,9 @@ public final class ContestExpansion extends PlaceholderExpansion {
             case "position":
             case "participants":
             case "bracket":
+            case "next_bracket":
+            case "next_bracket_score":
+            case "next_bracket_missing":
                 return entry(player, contest, key);
             default:
                 break;
@@ -160,6 +168,12 @@ public final class ContestExpansion extends PlaceholderExpansion {
         Ranking.Placed<Participant> placed = contests.placing(entry);
         CropType crop = crops.get(entry.crop());
         return switch (key) {
+            case "next_bracket", "next_bracket_score", "next_bracket_missing" -> {
+                Ranking.Target target = contests.target(entry);
+                yield target == null ? "" : key.endsWith("_score") ? String.valueOf(target.score())
+                        : key.endsWith("_missing") ? String.valueOf(target.score() - entry.score())
+                        : target.bracket() == null ? "" : target.bracket().displayName();
+            }
             case "crop" -> crop == null ? entry.crop() : crop.displayName();
             case "score" -> String.valueOf(entry.score());
             case "position" -> placed == null ? "-" : String.valueOf(placed.position());
@@ -169,7 +183,7 @@ public final class ContestExpansion extends PlaceholderExpansion {
     }
 
     // <crop>_<n>_name or <crop>_<n>_score; crop ids may contain underscores
-    private String top(String rest) {
+    private String top(String rest, boolean live) {
         int last = rest.lastIndexOf('_');
         int middle = last <= 0 ? -1 : rest.lastIndexOf('_', last - 1);
         if (middle <= 0) {
@@ -182,6 +196,14 @@ public final class ContestExpansion extends PlaceholderExpansion {
             n = Integer.parseInt(rest.substring(middle + 1, last));
         } catch (NumberFormatException notANumber) {
             return "";
+        }
+        if (live) {
+            List<Ranking.Placed<Participant>> ranking = contests.standings(crop);
+            if (n < 1 || n > ranking.size()) {
+                return field.equals("score") ? "0" : lang.raw("leaderboard-nobody");
+            }
+            Ranking.Placed<Participant> placed = ranking.get(n - 1);
+            return field.equals("score") ? String.valueOf(placed.score()) : placed.entry().name();
         }
         List<Leader> leaders = cache.leaders(crop);
         if (n < 1 || n > leaders.size()) {

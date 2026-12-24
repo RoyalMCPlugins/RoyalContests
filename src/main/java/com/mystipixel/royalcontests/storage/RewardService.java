@@ -11,6 +11,7 @@ import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.medal.Shop;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
@@ -251,7 +252,7 @@ public final class RewardService {
         if (reward == null || recorded.rewardId() <= 0) {
             return;
         }
-        if (settings.autoClaim() && !shuttingDown && canClaimNow(player, reward)) {
+        if (settings.autoClaim() && !shuttingDown && canClaimNow(player, reward) && hasRoom(player)) {
             claim(player, reward.withId(recorded.rewardId()), ignored -> { });
         } else {
             lang.send(player, "reward-waiting", "%bracket%", placing.bracket().displayName(),
@@ -342,6 +343,14 @@ public final class RewardService {
             done.accept(false);
             return;
         }
+        if (!hasRoom(player)) {
+            // claiming them all says so once, at the end
+            if (save) {
+                sayNoRoom(player);
+            }
+            done.accept(false);
+            return;
+        }
         if (!claiming.add(id)) {
             done.accept(false);
             return;
@@ -366,8 +375,8 @@ public final class RewardService {
                 putBack(owner, reward, null, done);
                 return;
             }
-            if (!canClaimNow(player, reward)) {
-                // they switched profile while the database answered
+            if (!canClaimNow(player, reward) || !hasRoom(player)) {
+                // they switched profile, or filled their inventory, while the database answered
                 putBack(owner, reward, null, done);
                 return;
             }
@@ -428,9 +437,22 @@ public final class RewardService {
         // without the player the outcome is known now; the menu that asked is gone with them
         if (tell == null) {
             plugin.getLogger().info("Reward #" + id + " of " + reward.playerName()
-                    + " was not given because they left or switched profile while claiming it; it is still waiting"
+                    + " was not given because they left, switched profile or ran out of inventory space while claiming it; it is still waiting"
                     + " for them.");
         }
+    }
+
+    // rewards.free-slots: commands drop what doesn't fit, where anyone can take it
+    private boolean hasRoom(Player player) {
+        int free = 0;
+        for (ItemStack item : player.getInventory().getStorageContents()) {
+            free += item == null || item.isEmpty() ? 1 : 0;
+        }
+        return free >= settings.freeSlotsToClaim();
+    }
+
+    private void sayNoRoom(Player player) {
+        lang.send(player, "reward-no-room", "%slots%", String.valueOf(settings.freeSlotsToClaim()));
     }
 
     /**
@@ -465,6 +487,9 @@ public final class RewardService {
                         // one save for the lot
                         if (claimed[0] > 0 && player.isOnline()) {
                             saveNow(player);
+                        }
+                        if (claimed[0] < rewards.size() && player.isOnline() && !hasRoom(player)) {
+                            sayNoRoom(player);
                         }
                         done.accept(claimed[0]);
                     }

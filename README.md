@@ -25,6 +25,7 @@ CI builds every push (`.github/workflows/build.yml`).
 | `crops.yml` | what counts as each crop: blocks, drops, collection id, points, ripeness and placement rules |
 | `events.yml` | the kinds of contest: crops (or N random of them), duration, countdown, worlds, rotation |
 | `brackets.yml` | reward brackets, best first: top-percent / top-positions, commands, messages |
+| `shop.yml` | what medals buy; off until `enabled: true` |
 | `messages.yml` | every player-facing line |
 | `menus.yml` | every menu item, title and slot |
 
@@ -32,7 +33,7 @@ CI builds every push (`.github/workflows/build.yml`).
 `schedule.mode`, a requirement without a number). A contest already running keeps the rules, crops and
 brackets it started with. A file with a YAML error is not reloaded; its last good copy stays in use.
 
-At startup a YAML error in `config.yml`, `crops.yml`, `events.yml` or `brackets.yml` stops the plugin,
+At startup a YAML error in `config.yml`, `crops.yml`, `events.yml`, `brackets.yml` or `shop.yml` stops the plugin,
 so it never opens the wrong database or pays default rewards. The console names the file and line. The
 two text files fall back to the shipped text instead.
 
@@ -81,12 +82,39 @@ If the database refuses a finished contest's results (it is down, say), they are
 times, then kept in `plugins/RoyalContests/unsaved-results/` and saved at the next start. Nobody's
 results or rewards are thrown away.
 
+`rewards.remind-on-join` tells players who join that rewards are waiting. `rewards.free-slots` asks for that
+many empty inventory slots before a claim. Both are off by default.
+
+**Medals.** A bracket with `medals:` adds gold, silver and bronze medals when its reward is claimed. They are
+stored in the database, per RoyalSkyblock profile, and are spent in the medal shop (`shop.yml`) or in other
+plugins. Taking the medals and storing the purchase is one step, so a crash can't lose either; a purchase
+that can't be handed over waits in `/contests claim`. An existing `brackets.yml` gives no medals until you
+add them.
+
+**Next bracket.** The boss bar shows how many more points the next better bracket takes (`%next%` in
+`messages.yml`, `display-playing`; add it by hand to an existing file). It is the score of the last player
+now in that bracket, so it moves as others score.
+
+**History.** `/contests history` lists a player's latest results. `history.keep-days` drops old ones.
+
 **RoyalSkyblock profiles.** A reward belongs to the profile it was earned on and can only be claimed there;
 `/contests` lists the others with the profile to switch to. A player competes on one profile per contest:
 farming on another doesn't add to the score. When a coop member leaves, their rewards follow the coop's
 rules: they move to the profile that is paid out, or to the member who claims the forfeit. A deleted
 profile takes its unclaimed rewards along; `/royalcontests rewards restore <id>` gives one back (the
 console has the details). Rewards from before profiles were stored can be claimed on any profile.
+
+**RoyalMayors.** Three perks of a sitting mayor change contests. Without RoyalMayors, or without such a perk,
+nothing changes, and they never make anything less (values run from 1 to 10):
+
+| Key | What it multiplies |
+|---|---|
+| `contest_frequency` | the number of contests, rounded to a whole number. In `interval` mode the extra ones go evenly between the scheduled ones, which keep their times, events and crops; there are never more than fit with the longest event and its countdown. In `break` mode the break gets shorter. |
+| `contest_medals` | the medals of every bracket, rounded |
+| `contest_brackets` | the `top-percent` of every bracket, up to 100 |
+
+A contest keeps the medals and brackets that applied when it was announced. The calendar counts on the
+current mayor.
 
 **Crashes.** The running contest is saved to `running-contest.yml` every 30 seconds. After a crash it
 carries on with those scores, or is paid out (or dropped, per `contest.on-shutdown`) if its time is over.
@@ -95,10 +123,15 @@ carries on with those scores, or is paid out (or dropped, per `contest.on-shutdo
 
 | Command | Permission | |
 |---|---|---|
-| `/contests [claim\|stats\|calendar\|top]` | `royalcontests.menu` (everyone) | hub, rewards, stats, calendar, leaderboards |
+| `/contests [claim\|stats\|history\|calendar\|top\|live\|shop]` | `royalcontests.menu` (everyone) | hub, rewards, stats, past contests, calendar, leaderboards, live standings, medal shop |
 | `/royalcontests start [event] [now]` | `royalcontests.admin` (op) | start now; `now` skips the countdown |
 | `/royalcontests stop` / `cancel` | admin | end and pay out / drop with no results |
 | `/royalcontests status` / `calendar` / `reload` | admin | |
+| `/royalcontests skip` | admin | leave out the next scheduled contest |
+| `/royalcontests disqualify <player>` | admin | out of this contest, scores included; again to let them back in |
+| `/royalcontests score <player> set\|add <points> [crop]` | admin | correct a score in this contest |
+| `/royalcontests medals <player> [give\|take <medal> <amount>]` | admin | see or change an online player's medals |
+| `/royalcontests rewards list <player>` / `reissue <id>` | admin | a player's last ten rewards; give a claimed one once more |
 | `/royalcontests rewards stuck` / `restore <id>` / `paid <id>` | admin | settle rewards a crash cut off mid-claim |
 
 `/jacobscontest` and `/jc` still work as aliases.
@@ -109,7 +142,18 @@ carries on with those scores, or is paid out (or dropped, per `contest.on-shutdo
 
 `active`, `state`, `event`, `crops`, `time_left`, `crop`, `score`, `position`, `participants`,
 `bracket`, `next_event`, `next_crops`, `next_in`, `unclaimed`, `pb_<crop>`, `total_<crop>`,
-`contests_<crop>`, `best_bracket_<crop>`, `top_<crop>_<n>_name`, `top_<crop>_<n>_score`.
+`contests_<crop>`, `best_bracket_<crop>`, `top_<crop>_<n>_name`, `top_<crop>_<n>_score`, `next_bracket`, `next_bracket_score`, `next_bracket_missing`,
+`live_<crop>_<n>_name`, `live_<crop>_<n>_score`, `medals_gold`, `medals_silver`, `medals_bronze`.
+
+## For other plugins
+
+In `com.mystipixel.royalcontests.api`; use everything on the main thread.
+
+- `ContestStartEvent`: a contest began.
+- `ContestScoreEvent`: a player is about to score. Cancel it, or change the points for a booster.
+- `ContestEndEvent`: a contest ended, with every player's score, place and bracket.
+- `RoyalContestsApi`: `isRunning()`, `runningCrops()`, `score(uuid)`, `medals(uuid, "gold")`, and
+  `takeMedals` / `giveMedals(uuid, gold, silver, bronze)`, whose future says whether it was done.
 
 ## Coming from JacobsContest
 

@@ -1,6 +1,6 @@
 # RoyalContests config.yml
 # Other files: crops.yml (what counts), events.yml (what runs), brackets.yml (rewards),
-# messages.yml and menus.yml.
+# shop.yml (what medals buy), messages.yml and menus.yml.
 # Reload with /royalcontests reload. A contest already running keeps its rules and
 # brackets. If this file has a YAML error at startup, the plugin does not start.
 # Durations: 20m, 1h30m, 45s.
@@ -110,6 +110,16 @@ rewards:
   # false: rewards wait in /contests to be claimed.
   # true: given at once to players who are online when the contest ends.
   auto-claim: false
+  # true: players who join are told when rewards are waiting for them.
+  remind-on-join: false
+  # Empty inventory slots a player needs to claim a reward. Items that don't fit are
+  # dropped on the ground by most give commands. 0 = no check.
+  free-slots: 0
+
+history:
+  # Days contest results are kept for /contests history. 0 keeps them all. Personal
+  # bests, medals and rewards are never dropped.
+  keep-days: 0
 
 leaderboards:
   refresh-seconds: 300

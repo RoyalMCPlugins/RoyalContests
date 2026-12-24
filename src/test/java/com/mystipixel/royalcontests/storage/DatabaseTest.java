@@ -1,12 +1,14 @@
 package com.mystipixel.royalcontests.storage;
 
 import com.mystipixel.royalcontests.config.Settings;
+import com.mystipixel.royalcontests.contest.Boost;
 import com.mystipixel.royalcontests.contest.Contest;
 import com.mystipixel.royalcontests.contest.ContestEvent;
 import com.mystipixel.royalcontests.contest.Rules;
 import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.Result;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +20,7 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -51,7 +54,28 @@ class DatabaseTest {
     @BeforeEach
     void open() throws Exception {
         database = new Database(plugin(dir.toFile()));
-        database.open(null);
+        database.open(mysql());
+    }
+
+    // set ROYALCONTESTS_TEST_MYSQL to host:port of an empty MySQL (root, no password) to test against it
+    private static YamlConfiguration mysql() throws Exception {
+        String address = System.getenv("ROYALCONTESTS_TEST_MYSQL");
+        if (address == null) {
+            return null;
+        }
+        try (var c = java.sql.DriverManager.getConnection("jdbc:mysql://" + address
+                + "/?useSSL=false&allowPublicKeyRetrieval=true", "root", ""); var s = c.createStatement()) {
+            s.executeUpdate("DROP DATABASE IF EXISTS royalcontests_test");
+            s.executeUpdate("CREATE DATABASE royalcontests_test");
+        }
+        YamlConfiguration storage = new YamlConfiguration();
+        storage.set("type", "mysql");
+        storage.set("mysql.host", address.split(":")[0]);
+        storage.set("mysql.port", Integer.parseInt(address.split(":")[1]));
+        storage.set("mysql.database", "royalcontests_test");
+        storage.set("mysql.username", "root");
+        storage.set("mysql.password", "");
+        return storage;
     }
 
     @AfterEach
@@ -164,7 +188,8 @@ class DatabaseTest {
         ContestEvent event = new ContestEvent("jacobs", "&eJacob", List.of("wheat", "carrot"), 1, 60_000, 5_000,
                 List.of("garden_*"), 2);
         RunningContest.Saved saved = new RunningContest.Saved(event, List.of("wheat"), List.of("garden_*"), 1_000L,
-                Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true, UUID.randomUUID())));
+                Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true, UUID.randomUUID())),
+                new Boost(1.5, 2), Set.of(UUID.randomUUID()));
         RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"));
         assertEquals(null, running.load());
         running.save(saved);
@@ -172,7 +197,8 @@ class DatabaseTest {
         running.onFiles(() -> null).join();
         assertEquals(saved, new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest")).load());
 
-        Rules rules = new Rules(Settings.Scoring.BLOCKS, "", 0, 0, false, false, true, 1, List.of(), List.of(), Map.of());
+        Rules rules = new Rules(Settings.Scoring.BLOCKS, "", 0, 0, false, false, true, 1, List.of(), List.of(), Map.of(),
+                saved.boost());
         Contest contest = Contest.restore(saved, rules);
         assertEquals(321, contest.entry(player, "wheat").score());
         assertEquals("wheat", contest.lockedCrop(player));
@@ -292,5 +318,32 @@ class DatabaseTest {
         assertEquals(Map.of(), database.purchases(mate, solo).join());
         assertEquals(new Medals(2, 1, 0), database.loseMedals(mate, solo).join());
         assertEquals(Map.of(), database.medals(mate).join());
+    }
+
+    @Test
+    void historyIsNewestFirstAndCanBeCut() {
+        for (int day = 1; day <= 3; day++) {
+            Result result = new Result("summer@" + day, "summer", "wheat", player, "Steve", 100 * day, 0, 3, null, day);
+            database.record(List.of(new Database.Placing(result, null)), id -> 0).join();
+        }
+        assertEquals(List.of(300L, 200L), database.history(player, 2).join().stream().map(Result::score).toList());
+        assertEquals(2, database.pruneHistory(3).join());
+        assertEquals(1, database.history(player, 10).join().size());
+        assertEquals(300, database.stats(player).join().get(0).personalBest(), "bests stay");
+    }
+
+    @Test
+    void onlyAClaimedRewardIsGivenAgain() {
+        int id = recordOne();
+        assertEquals(-1, database.reissue(id).join(), "still waiting");
+        database.claim(id, player).join();
+        database.paid(id, player, null, Medals.NONE).join();
+        int fresh = database.reissue(id).join();
+        assertTrue(fresh > id);
+        PendingReward again = database.pending(player).join().get(0);
+        assertEquals(fresh, again.id());
+        assertEquals(List.of("say %player% won", "[message] hi"), again.actions());
+        assertEquals(List.of(Database.UNCLAIMED, Database.CLAIMED),
+                database.rewardsOf("sTeVe", 10).join().stream().map(Database.RewardLine::state).toList());
     }
 }

@@ -8,6 +8,7 @@ import com.mystipixel.royalcontests.config.Lang;
 import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
+import com.mystipixel.royalcontests.hook.MayorPerks;
 import com.mystipixel.royalcontests.hook.Papi;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.storage.Records.Result;
@@ -48,6 +49,8 @@ import java.util.UUID;
  *   <li><b>break</b>: the next countdown starts {@code schedule.break} after the last contest ended.</li>
  *   <li><b>manual</b>: only {@code /royalcontests start}.</li>
  * </ul>
+ *
+ * <p>The sitting mayor of RoyalMayors can add contests in between: see {@link MayorPerks}.
  */
 public final class ContestService implements Listener {
 
@@ -76,6 +79,7 @@ public final class ContestService implements Listener {
     private final ContestDisplay display;
     private final RunningContest running;
     private final SkyblockProfiles profiles;
+    private final MayorPerks perks;
     private final File stateFile;
 
     private State state = State.IDLE;
@@ -100,12 +104,15 @@ public final class ContestService implements Listener {
     private final Set<String> warnedPlaceholders = new HashSet<>();
     // live placings, rebuilt every second while a contest runs
     private Map<Participant, Ranking.Placed<Participant>> live = new IdentityHashMap<>();
-    // crop id -> players in the ranking, the number every place is out of
-    private final Map<String, Integer> ranked = new HashMap<>();
+    // crop id -> its ranking, best first
+    private final Map<String, List<Ranking.Placed<Participant>>> standings = new HashMap<>();
+    // extra contests due before this don't run: the perk that adds them has only just come into force
+    private long extrasFrom = Long.MIN_VALUE;
 
     public ContestService(Plugin plugin, Settings settings, Lang lang, CropRegistry crops, EventRegistry events,
                           BracketTable brackets, RewardService rewards, RunningContest running,
-                          ContestDisplay display, SkyblockProfiles profiles) {
+                          ContestDisplay display, SkyblockProfiles profiles, MayorPerks perks) {
+        this.perks = perks;
         this.profiles = profiles;
         this.plugin = plugin;
         this.settings = settings;
@@ -127,8 +134,7 @@ public final class ContestService implements Listener {
         if (lastSlotStart == Long.MIN_VALUE) {
             lastSlotStart = olderState(saved, now);
         }
-        long countdown = events.scheduled().stream().mapToLong(ContestEvent::countdownMillis).max().orElse(0);
-        if (lastSlotStart > now + settings.intervalMillis() + countdown) {
+        if (lastSlotStart > now + settings.intervalMillis() + longestCountdown()) {
             lastSlotStart = Long.MIN_VALUE;   // the server's clock was wrong when it was written
         }
         // a slot that came due while the server restarted may start late; on a first start, nothing does
@@ -161,7 +167,7 @@ public final class ContestService implements Listener {
         if (saved == null) {
             return;
         }
-        Contest cutOff = Contest.restore(saved, rules(saved.crops()));
+        Contest cutOff = Contest.restore(saved, rules(saved.crops(), saved.boost()));
         if (rewards.keptUnsaved(cutOff.id())) {
             running.clear();
             return;
@@ -181,6 +187,25 @@ public final class ContestService implements Listener {
         finish(payOut, false);
     }
 
+    private long longestCountdown() {
+        return events.scheduled().stream().mapToLong(ContestEvent::countdownMillis).max().orElse(0);
+    }
+
+    // the mayor's perks: an extra contest gets its full countdown, never a start out of nowhere
+    private void refreshPerks(long now) {
+        if (!perks.refresh()) {
+            return;
+        }
+        extrasFrom = now + longestCountdown();
+        if (state == State.IDLE) {
+            breakAnchor = Math.max(breakAnchor, now - breakMillis());
+        }
+    }
+
+    private long breakMillis() {
+        return settings.breakMillis() / perks.frequency();
+    }
+
     /** After a reload: a contest whose time has passed under a changed schedule doesn't start now. */
     public void reloaded() {
         String changed = settings.scheduleKey();
@@ -192,7 +217,7 @@ public final class ContestService implements Listener {
             long now = System.currentTimeMillis();
             notBefore = now;
             // break mode: at the soonest, a full countdown from now
-            breakAnchor = Math.max(breakAnchor, now - settings.breakMillis());
+            breakAnchor = Math.max(breakAnchor, now - breakMillis());
         }
     }
 
@@ -235,6 +260,7 @@ public final class ContestService implements Listener {
     private void tick() {
         long now = System.currentTimeMillis();
         try {
+            refreshPerks(now);
             switch (state) {
                 case IDLE -> tickIdle(now);
                 case COUNTDOWN -> tickCountdown(now);
@@ -252,7 +278,7 @@ public final class ContestService implements Listener {
         }
         long left = next.startAt() - now;
         for (long before : settings.announceBefore()) {
-            if (left <= before && left > before - 2_000L && announced.add("up:" + next.slot() + ":" + before)) {
+            if (left <= before && left > before - 2_000L && announced.add("up:" + next.startAt() + ":" + before)) {
                 lang.broadcast("contest-upcoming", audience(next.event()), "%event%", next.event().displayName(),
                         "%crops%", cropNames(next.crops()), "%time%", Durations.format(left));
             }
@@ -320,17 +346,21 @@ public final class ContestService implements Listener {
     }
 
     private Planned planSlot(long last, long free) {
-        Slots slots = new Slots(settings.intervalMillis(), settings.offsetMillis(), settings.scheduleZone());
+        long longest = events.scheduled().stream()
+                .mapToLong(event -> event.countdownMillis() + event.durationMillis()).max().orElse(1);
+        Slots slots = new Slots(settings.intervalMillis(), settings.offsetMillis(), settings.scheduleZone(),
+                Slots.parts(perks.frequency(), settings.intervalMillis(), longest), extrasFrom);
         Settings.Selection selection = settings.selection();
-        long slot = slots.next(last, notBefore, free, s -> events.forSlot(s, selection).durationMillis());
-        ContestEvent event = events.forSlot(slot, selection);
-        return new Planned(event, events.cropsFor(event, slot), slots.startOf(slot), slot);
+        long slot = slots.next(last, notBefore, free, s -> events.forSlot(slots.seed(s), selection).durationMillis());
+        long seed = slots.seed(slot);
+        ContestEvent event = events.forSlot(seed, selection);
+        return new Planned(event, events.cropsFor(event, seed), slots.startOf(slot), seed);
     }
 
     private Planned planBreak(long index, long after) {
         ContestEvent event = events.forSlot(index, settings.selection());
         return new Planned(event, events.cropsFor(event, index),
-                after + settings.breakMillis() + event.countdownMillis(), index);
+                after + breakMillis() + event.countdownMillis(), index);
     }
 
     /** The next {@code count} scheduled contests, for the calendar. Slots that can't run are left out. */
@@ -348,7 +378,7 @@ public final class ContestService implements Listener {
 
     private void begin(Planned planned) {
         contest = new Contest(planned.event(), planned.crops(), events.worldsFor(planned.event()),
-                rules(planned.crops()), planned.startAt(), planned.slot());
+                rules(planned.crops(), perks.boost()), planned.startAt(), planned.slot());
         announced.clear();
         state = State.COUNTDOWN;
         long left = planned.startAt() - System.currentTimeMillis();
@@ -378,7 +408,7 @@ public final class ContestService implements Listener {
         }
     }
 
-    private Rules rules(List<String> cropIds) {
+    private Rules rules(List<String> cropIds, Boost boost) {
         Map<String, CropType> types = new HashMap<>();
         for (String id : cropIds) {
             CropType crop = crops.get(id);
@@ -388,7 +418,7 @@ public final class ContestService implements Listener {
         }
         return new Rules(settings.scoring(), settings.scoringPlaceholder(), settings.maxPlaceholderGain(),
                 settings.maxBreaksPerSecond(), settings.countRegenZones(), settings.disableBoneMeal(),
-                settings.lockIn(), settings.minimumScore(), settings.requirements(), brackets.all(), types);
+                settings.lockIn(), settings.minimumScore(), settings.requirements(), brackets.all(), types, boost);
     }
 
     // this slot is dealt with: it has begun, or it was cancelled
@@ -446,6 +476,55 @@ public final class ContestService implements Listener {
         }
     }
 
+    /**
+     * Leave out the next scheduled contest.
+     *
+     * @return the one left out, or null when there is none, or the next one has been left out already
+     */
+    public Planned skipNext() {
+        long now = System.currentTimeMillis();
+        Planned next = next(now);
+        if (next == null) {
+            return null;
+        }
+        if (settings.scheduleMode() == Settings.ScheduleMode.BREAK) {
+            if (state != State.IDLE) {
+                return null;   // its time isn't known before the one under way has ended
+            }
+            breakIndex++;
+            breakAnchor = next.startAt() + next.event().durationMillis();
+        } else {
+            // one ahead at most: a later time would be taken for a wrong clock at the next start
+            if (lastSlotStart > now || next.startAt() > now + settings.intervalMillis() + longestCountdown()) {
+                return null;
+            }
+            lastSlotStart = next.startAt();
+        }
+        saveState();
+        return next;
+    }
+
+    /** Take a player out of the contest and keep them out, or undo that. Null when there is no contest. */
+    public Boolean toggleDisqualified(UUID player) {
+        if (contest == null) {
+            return null;
+        }
+        boolean out = contest.toggleDisqualified(player);
+        if (state == State.RUNNING) {
+            rankLive();
+            running.save(contest.save());
+        }
+        return out;
+    }
+
+    /** Staff changed an entry's score. */
+    public void scoreEdited() {
+        if (state == State.RUNNING) {
+            rankLive();
+            running.save(contest.save());
+        }
+    }
+
     /** End the running contest and pay it out. Returns false if none is running. */
     public boolean stop() {
         if (state != State.RUNNING) {
@@ -471,7 +550,7 @@ public final class ContestService implements Listener {
         state = State.IDLE;
         display.clear();
         live = new IdentityHashMap<>();
-        ranked.clear();
+        standings.clear();
         announced.clear();
         if (ended != null) {
             markRun(ended);
@@ -545,6 +624,7 @@ public final class ContestService implements Listener {
                 }
             }
         }
+        reportRefused(ended);
         rewards.record(placings, rules.brackets(), running, shuttingDown);
         new ContestEndEvent(ended.id(), ended.event().id(), placings.stream().map(RewardService.Placing::result)
                 .map(r -> new ContestEndEvent.Placement(r.player(), r.playerName(), r.crop(), r.score(), r.position(),
@@ -555,6 +635,22 @@ public final class ContestService implements Listener {
                     settings.playSound(player, "end");
                 }
             }
+        }
+    }
+
+    // for staff: who went over the break limit, which honest farming rarely does
+    private void reportRefused(Contest ended) {
+        List<String> over = new ArrayList<>();
+        for (String cropId : ended.crops()) {
+            for (Participant entry : ended.entries(cropId)) {
+                if (entry.refused() > 0) {
+                    over.add(entry.name() + " " + entry.refused() + " (" + cropId + ")");
+                }
+            }
+        }
+        if (!over.isEmpty()) {
+            plugin.getLogger().info("Breaks not counted in " + ended.id() + ", past scoring.max-breaks-per-second ("
+                    + ended.rules().maxBreaksPerSecond() + "): " + String.join(", ", over));
         }
     }
 
@@ -574,6 +670,10 @@ public final class ContestService implements Listener {
         UUID profile = profiles.active(id);
         if (profile == null && profiles.present()) {
             return null;   // still loading
+        }
+        if (contest.isDisqualified(id)) {
+            notice(player, "disqualified");
+            return null;
         }
         Participant entry = contest.entry(id, crop.id());
         if (entry == null) {
@@ -712,7 +812,7 @@ public final class ContestService implements Listener {
         for (String cropId : contest.crops()) {
             List<Ranking.Placed<Participant>> placed = Ranking.rank(new ArrayList<>(contest.entries(cropId)),
                     Participant::score, contest.rules().minimumScore(), contest.rules().brackets());
-            ranked.put(cropId, placed.size());
+            standings.put(cropId, placed);
             for (Ranking.Placed<Participant> p : placed) {
                 ranks.put(p.entry(), p);
             }
@@ -746,7 +846,35 @@ public final class ContestService implements Listener {
                 "%bracket%", placed == null
                         ? lang.raw("bracket-below-minimum", "%minimum%", String.valueOf(contest.rules().minimumScore()))
                         : bracketName(placed.bracket()),
+                "%next%", nextLine(entry),
                 "%time%", Durations.format(left));
+    }
+
+    private String nextLine(Participant entry) {
+        Ranking.Target target = target(entry);
+        return target == null || target.bracket() == null ? ""   // the bracket already says "Below 100"
+                : lang.raw("display-next", "%missing%", String.valueOf(target.score() - entry.score()),
+                "%bracket%", target.bracket().displayName());
+    }
+
+    /** What an entry has to score for a better bracket, or to be ranked at all; null when there is nothing better. */
+    public Ranking.Target target(Participant entry) {
+        if (contest == null) {
+            return null;
+        }
+        Ranking.Placed<Participant> own = live.get(entry);
+        if (own == null) {
+            int minimum = contest.rules().minimumScore();
+            return entry.score() < minimum ? new Ranking.Target(null, minimum) : null;
+        }
+        Ranking.Target next = Ranking.next(standings(entry.crop()), own, contest.rules().brackets());
+        // scores move between two rankings
+        return next == null || next.score() <= entry.score() ? null : next;
+    }
+
+    /** A crop's ranking in the running contest, best first, at most a second old. */
+    public List<Ranking.Placed<Participant>> standings(String crop) {
+        return standings.getOrDefault(crop, List.of());
     }
 
     // contest.announce-to: everyone, or only players standing in one of the event's worlds
@@ -764,10 +892,10 @@ public final class ContestService implements Listener {
 
     /** How many players are in a crop's ranking now: those who reached the minimum score. */
     public int rankedPlayers(String crop) {
-        return ranked.getOrDefault(crop, 0);
+        return standings(crop).size();
     }
 
-    private String cropName(Contest of, String id) {
+    public String cropName(Contest of, String id) {
         CropType crop = of.rules().crops().get(id);
         return crop == null ? id : crop.displayName();
     }
