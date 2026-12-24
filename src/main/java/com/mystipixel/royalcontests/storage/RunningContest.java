@@ -2,6 +2,7 @@ package com.mystipixel.royalcontests.storage;
 
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.DataFile;
+import com.mystipixel.royalcontests.contest.Boost;
 import com.mystipixel.royalcontests.contest.ContestEvent;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -9,7 +10,9 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -34,7 +37,7 @@ public final class RunningContest {
 
     /** A contest as it was last saved. */
     public record Saved(ContestEvent event, List<String> crops, List<String> worlds, long startAt, long slot,
-                        List<Entry> entries) {
+                        List<Entry> entries, Boost boost, Set<UUID> disqualified) {
     }
 
     private final DataFile file;
@@ -133,6 +136,9 @@ public final class RunningContest {
         yaml.set("worlds", contest.worlds());
         yaml.set("start-at", contest.startAt());
         yaml.set("slot", contest.slot());
+        yaml.set("boost.brackets", contest.boost().brackets());
+        yaml.set("boost.medals", contest.boost().medals());
+        yaml.set("disqualified", contest.disqualified().stream().map(UUID::toString).toList());
         int i = 0;
         for (Entry entry : contest.entries()) {
             ConfigurationSection row = yaml.createSection("entries." + i++);
@@ -165,7 +171,10 @@ public final class RunningContest {
                 }
             }
         }
+        Set<UUID> disqualified = new HashSet<>();
+        yaml.getStringList("disqualified").forEach(id -> disqualified.add(UUID.fromString(id)));
         return new Saved(event, yaml.getStringList("crops"), yaml.getStringList("worlds"), yaml.getLong("start-at"),
-                yaml.getLong("slot"), entries);
+                yaml.getLong("slot"), entries,
+                new Boost(yaml.getDouble("boost.brackets", 1), yaml.getDouble("boost.medals", 1)), disqualified);
     }
 }

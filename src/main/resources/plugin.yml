@@ -4,7 +4,7 @@ main: com.mystipixel.royalcontests.RoyalContests
 api-version: '26.2'
 author: Mystipixel
 description: Jacob's-style farming contests for the Royal suite.
-softdepend: [PlaceholderAPI, RoyalSkyblock, RoyalRegen]
+softdepend: [PlaceholderAPI, RoyalSkyblock, RoyalRegen, RoyalMayors]
 # Downloaded at runtime by Paper's library loader; the same list and versions in every Royal plugin.
 libraries:
   - org.xerial:sqlite-jdbc:3.53.4.0
@@ -13,12 +13,12 @@ libraries:
 commands:
   royalcontests:
     description: Run farming contests (admin).
-    usage: /royalcontests <start|stop|cancel|status|calendar|reload|rewards>
+    usage: /royalcontests <start|stop|cancel|status|calendar|skip|disqualify|score|medals|reload|rewards>
     permission: royalcontests.admin
     aliases: [jacobscontest, jc, rc]
   contests:
     description: The contest hub — current contest, rewards, stats, calendar and leaderboards.
-    usage: /contests [claim|stats|calendar|top]
+    usage: /contests [claim|stats|history|calendar|top|live|shop]
     permission: royalcontests.menu
 permissions:
   royalcontests.admin:

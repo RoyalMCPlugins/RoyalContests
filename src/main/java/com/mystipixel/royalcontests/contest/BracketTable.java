@@ -2,6 +2,7 @@ package com.mystipixel.royalcontests.contest;
 
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcontests.config.YamlFile;
+import com.mystipixel.royalcontests.medal.Medals;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.Plugin;
 
@@ -60,9 +61,19 @@ public final class BracketTable {
                     b.getInt("top-positions", 0),
                     Math.max(0, b.getInt("min-participants", 0)),
                     b.getStringList("commands"),
-                    b.getStringList("messages")));
+                    b.getStringList("messages"),
+                    medals(id, b)));
         }
         this.brackets = List.copyOf(brackets);
+    }
+
+    private Medals medals(String id, ConfigurationSection bracket) {
+        try {
+            return Medals.read(bracket, "medals");
+        } catch (IllegalArgumentException wrong) {
+            logger.warning("brackets.yml: " + id + ": " + wrong.getMessage() + "; the bracket gives no medals.");
+            return Medals.NONE;
+        }
     }
 
     public List<Bracket> all() {

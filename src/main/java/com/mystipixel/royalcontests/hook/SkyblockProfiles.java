@@ -82,10 +82,10 @@ public final class SkyblockProfiles {
         return !profiles || active != null && (earnedOn == null || earnedOn.equals(active));
     }
 
-    /** The names of a player's profiles, by id. Empty when they can't be had. */
+    /** The names of a player's profiles, by id. Empty when they can't be had; may be asked for the null id. */
     public CompletableFuture<Map<UUID, String>> names(UUID player) {
         if (api() == null || profilesOf == null) {
-            return CompletableFuture.completedFuture(Map.of());
+            return CompletableFuture.completedFuture(new HashMap<>());
         }
         try {
             return ((CompletableFuture<?>) profilesOf.invoke(null, player)).handle((list, error) -> {
@@ -99,7 +99,7 @@ public final class SkyblockProfiles {
             });
         } catch (ReflectiveOperationException | RuntimeException failed) {
             warnOnce(failed);
-            return CompletableFuture.completedFuture(Map.of());
+            return CompletableFuture.completedFuture(new HashMap<>());
         }
     }
 

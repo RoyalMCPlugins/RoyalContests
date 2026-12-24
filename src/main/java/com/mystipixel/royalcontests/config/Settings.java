@@ -338,6 +338,21 @@ public final class Settings extends YamlFile {
         return yaml().getBoolean("rewards.auto-claim", false);
     }
 
+    /** Whether players who join are told of rewards waiting for them. */
+    public boolean remindOnJoin() {
+        return yaml().getBoolean("rewards.remind-on-join", false);
+    }
+
+    /** Empty inventory slots needed to claim a reward; 0 for no check. */
+    public int freeSlotsToClaim() {
+        return Math.clamp(yaml().getInt("rewards.free-slots", 0), 0, 36);
+    }
+
+    /** Days contest results are kept for /contests history; 0 keeps them all. */
+    public int historyDays() {
+        return Math.max(0, yaml().getInt("history.keep-days", 0));
+    }
+
     public ConfigurationSection storage() {
         return yaml().getConfigurationSection("storage");
     }

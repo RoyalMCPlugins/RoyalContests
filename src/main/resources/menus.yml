@@ -27,6 +27,8 @@ main:
         - "&7Your crop: &6%your-crop%"
         - "&7Score: &e%your-score% &8| &7Place: &e#%your-position%"
         - "&7Bracket: %your-bracket%"
+        - ""
+        - "&eClick for the standings."
     # %event% %crops% %time%
     contest-countdown:
       material: clock
@@ -73,6 +75,15 @@ main:
       name: "&6Leaderboards"
       lore:
         - "&7The best score ever, per crop."
+    # Only while shop.yml is enabled. %medals%
+    shop:
+      slot: 22
+      material: emerald
+      name: "&aMedal Shop"
+      lore:
+        - "&7Your medals: %medals%"
+        - ""
+        - "&eClick to browse."
     close:
       slot: 31
       material: barrier
@@ -91,13 +102,21 @@ claim:
   title: "&8Claim Rewards"
   rows: 6
   # One per unclaimed reward (the crop's icon).
-  # %bracket% %event% %crop% %score% %position% %participants% %date%
+  # %bracket% %event% %crop% %score% %position% %participants% %date% %medals%
   entry:
     name: "%bracket% &8— &f%crop%"
     lore:
       - "&7%event%"
       - "&7Score: &6%score% &8| &7Place: &e#%position%&7/%participants%"
       - "&7Earned: &f%date%"
+      - ""
+      - "&eClick to claim."
+  # Something bought in the medal shop that couldn't be given at once. %bracket% (its name) %date%
+  entry-purchase:
+    name: "%bracket%"
+    lore:
+      - "&7%event%"
+      - "&7Bought: &f%date%"
       - ""
       - "&eClick to claim."
   # RoyalSkyblock: a reward earned on another profile. Also %profile%
@@ -138,8 +157,66 @@ stats:
       - "&7Total farmed in contests: &f%total%"
       - "&7Contests: &f%contests%"
       - "&7Best bracket: %bracket%"
+      - ""
+      - "&eClick for your past contests."
   back:
     slot: 22
+    material: arrow
+    name: "&7Back"
+
+history:
+  title: "&8Your Contests"
+  rows: 6
+  date-format: "d MMM HH:mm"
+  # One per result, newest first (the crop's icon).
+  # %event% %crop% %score% %position% %participants% %bracket% %date%
+  entry:
+    name: "&6%crop% &8— &f%date%"
+    lore:
+      - "&7%event%"
+      - "&7Score: &e%score% &8| &7Place: &e#%position%&7/%participants%"
+      - "&7Bracket: %bracket%"
+  empty:
+    slot: 22
+    material: gray_dye
+    name: "&7No contests yet"
+  back:
+    slot: 49
+    material: arrow
+    name: "&7Back"
+
+live:
+  title: "&8Live Standings"
+  rows: 2
+  lines: 10
+  # %position% %player% %score% %bracket%
+  line: "&e#%position% &f%player% &7- &6%score% &8| %bracket%"
+  # One per crop. %crop% %participants% %time% %top%
+  entry:
+    name: "&6%crop% &7(%participants% ranked)"
+    lore:
+      - "%top%"
+      - ""
+      - "&7Ends in: &f%time%"
+      - "&eClick to refresh."
+  back:
+    slot: 13
+    material: arrow
+    name: "&7Back"
+
+# The items for sale are in shop.yml, with their own name and lore.
+shop:
+  title: "&8Medal Shop"
+  rows: 4
+  # %medals%
+  balance:
+    slot: 27
+    material: gold_nugget
+    name: "&eYour medals"
+    lore:
+      - "%medals%"
+  back:
+    slot: 31
     material: arrow
     name: "&7Back"
 

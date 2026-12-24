@@ -4,6 +4,7 @@ import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
+import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
 import org.bukkit.Bukkit;
@@ -38,6 +39,7 @@ public final class StatsCache implements Listener {
     private Database database;
     private final Map<UUID, Map<String, PlayerStats>> stats = new ConcurrentHashMap<>();
     private final Map<UUID, Map<UUID, Integer>> unclaimed = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<UUID, Medals>> medals = new ConcurrentHashMap<>();
     private final Map<String, List<Leader>> leaders = new ConcurrentHashMap<>();
     private BukkitTask refresher;
 
@@ -115,6 +117,7 @@ public final class StatsCache implements Listener {
             stats.put(player, byCrop);
         });
         database.pendingCounts(player).thenAccept(counts -> unclaimed.put(player, counts));
+        database.medals(player).thenAccept(byProfile -> medals.put(player, byProfile));
     }
 
     public PlayerStats stats(UUID player, String crop) {
@@ -124,6 +127,16 @@ public final class StatsCache implements Listener {
 
     public Map<String, PlayerStats> allStats(UUID player) {
         return stats.getOrDefault(player, Map.of());
+    }
+
+    /** The player's medals on the profile they are on; none while it loads. */
+    public Medals medals(UUID player) {
+        Map<UUID, Medals> byProfile = medals.get(player);
+        UUID profile = profiles.active(player);
+        if (byProfile == null || profile == null && profiles.present()) {
+            return Medals.NONE;
+        }
+        return byProfile.getOrDefault(profile, Medals.NONE);
     }
 
     /** Rewards the player can claim now: those of the profile they are on. */
@@ -154,5 +167,6 @@ public final class StatsCache implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         stats.remove(event.getPlayer().getUniqueId());
         unclaimed.remove(event.getPlayer().getUniqueId());
+        medals.remove(event.getPlayer().getUniqueId());
     }
 }

@@ -103,7 +103,7 @@ public final class HarvestListener implements Listener {
                 if (entry != null && baseCounts) {
                     pending.put(BlockKey.of(block), new PendingDrops(entry, crop, stacked));
                 } else if (entry != null) {
-                    entry.add(stacked);
+                    contests.award(player, entry, stacked);
                 }
             }
         }
@@ -145,7 +145,7 @@ public final class HarvestListener implements Listener {
             }
         }
         // The column above falls as physics drops, which fire no event of their own: count one each.
-        drops.entry().add(count + drops.stackedAbove());
+        contests.award(event.getPlayer(), drops.entry(), count + drops.stackedAbove());
     }
 
     /** Bone meal can be switched off in contest worlds while a contest runs. */

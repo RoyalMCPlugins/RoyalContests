@@ -19,6 +19,7 @@ public final class Participant {
     private long lastHarvest;
     private long secondStamp;
     private int breaksThisSecond;
+    private int refused;
 
     public Participant(UUID player, String name, String crop) {
         this(player, name, crop, null);
@@ -133,6 +134,15 @@ public final class Participant {
             secondStamp = second;
             breaksThisSecond = 0;
         }
-        return ++breaksThisSecond <= maxPerSecond;
+        if (++breaksThisSecond <= maxPerSecond) {
+            return true;
+        }
+        refused++;
+        return false;
+    }
+
+    /** Breaks the per-second limit left out. */
+    public int refused() {
+        return refused;
     }
 }

@@ -1,5 +1,7 @@
 package com.mystipixel.royalcontests.contest;
 
+import com.mystipixel.royalcontests.medal.Medals;
+
 import java.util.List;
 
 /**
@@ -12,13 +14,23 @@ import java.util.List;
  * @param minParticipants ranked players the crop needs before this bracket can be reached; 0 is no minimum
  * @param commands console commands run when the reward is claimed
  * @param messages lines sent to the player when they claim it
+ * @param medals   medals added when they claim it
  */
 public record Bracket(String id, String displayName, double topPercent, int topPositions,
-                      int minParticipants, List<String> commands, List<String> messages) {
+                      int minParticipants, List<String> commands, List<String> messages, Medals medals) {
 
     public Bracket(String id, String displayName, double topPercent, int topPositions,
                    List<String> commands, List<String> messages) {
-        this(id, displayName, topPercent, topPositions, 0, commands, messages);
+        this(id, displayName, topPercent, topPositions, 0, commands, messages, Medals.NONE);
+    }
+
+    /** The last place that reaches this bracket among {@code total} players; 0 when none does. */
+    public int lastPlace(int total) {
+        int place = total;
+        while (place > 0 && !reachedBy(place, total)) {
+            place--;
+        }
+        return place;
     }
 
     public boolean reachedBy(int position, int total) {

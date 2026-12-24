@@ -6,9 +6,11 @@ import com.mystipixel.royalcontests.storage.RunningContest;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -31,6 +33,7 @@ public final class Contest {
     private final Map<String, Map<UUID, Participant>> entries = new LinkedHashMap<>();
     // the crop each player is locked to, when lock-in is on
     private final Map<UUID, String> locked = new HashMap<>();
+    private final Set<UUID> disqualified = new HashSet<>();
     // world name -> counts; asked on every crop break and every second per online player
     private final Map<String, Boolean> countedWorlds = new ConcurrentHashMap<>();
 
@@ -64,7 +67,8 @@ public final class Contest {
                         entry.crop().equals(locked.get(entry.player())), entry.profile()));
             }
         }
-        return new RunningContest.Saved(event, crops, worlds, startAt, slot, rows);
+        return new RunningContest.Saved(event, crops, worlds, startAt, slot, rows,
+                rules.boost(), Set.copyOf(disqualified));
     }
 
     /** A contest a crash cut off, scores included. Placeholder scores go on from a new baseline. */
@@ -79,6 +83,7 @@ public final class Contest {
                 contest.lock(row.player(), row.crop());
             }
         }
+        contest.disqualified.addAll(saved.disqualified());
         return contest;
     }
 
@@ -117,6 +122,21 @@ public final class Contest {
 
     public void lock(UUID player, String crop) {
         locked.put(player, crop);
+    }
+
+    /** Take a player and their scores out of this contest, or let them join it again. True when taken out. */
+    public boolean toggleDisqualified(UUID player) {
+        if (disqualified.remove(player)) {
+            return false;
+        }
+        disqualified.add(player);
+        locked.remove(player);
+        entries.values().forEach(byPlayer -> byPlayer.remove(player));
+        return true;
+    }
+
+    public boolean isDisqualified(UUID player) {
+        return disqualified.contains(player);
     }
 
     public Participant entry(UUID player, String crop) {
