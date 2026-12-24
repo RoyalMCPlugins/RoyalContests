@@ -1,3 +1,28 @@
+## 2026.52.0 - 2026-12-24
+
+### Before you update
+- Back up `plugins/RoyalContests/` first.
+- A YAML error in `config.yml`, `crops.yml`, `events.yml`, `brackets.yml` or `shop.yml` stops the plugin at startup, and the console names the file and line.
+- With RoyalSkyblock, a reward is claimed on the profile that earned it, and a player competes on one profile per contest.
+- An existing `brackets.yml` gives no medals until you add `medals:` to its brackets, and an existing `messages.yml` doesn't show the next bracket until you add `%next%` to `display-playing`. The medal shop is off until `enabled: true` in `shop.yml`.
+- With placeholder scoring, a gain only counts right after the player breaks a crop of that contest. Gains from anything else no longer count.
+- New settings are not written into an existing `config.yml`. Copy the ones you want from the default file in the jar.
+
+### Features
+- Medals and a medal shop.
+- Live standings (`/contests live`), history (`/contests history`) and how far the next bracket is.
+- Staff tools to skip a contest, correct a score, disqualify a player, and restore or settle rewards.
+- RoyalMayors perks for more contests, more medals and wider brackets.
+- Reminders for waiting rewards, and a check for free inventory slots. Off by default.
+- Coins paid by rewards are reported to EconGuard when it is installed.
+- Events and an API for other plugins.
+
+### Fixes
+- A running contest survives reloads and crashes and carries on with its scores.
+- Results and rewards are kept when the database is down or a claim is interrupted.
+- Every scheduled contest runs, also back to back.
+- Placeholder scores are counted more reliably.
+
 ## 2026.50.0 - 2026-12-10
 
 ### Fixes
