@@ -13,7 +13,6 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -647,13 +646,6 @@ public final class ContestService implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         forget(event.getPlayer().getUniqueId());
-        // nothing is read while they are away, and their collection may change meanwhile
-        rebaseline(event.getPlayer().getUniqueId());
-    }
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
-        rebaseline(event.getPlayer().getUniqueId());
     }
 
     public void forget(UUID player) {

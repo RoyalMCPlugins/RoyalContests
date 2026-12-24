@@ -11,8 +11,8 @@ public final class Participant {
     private final String name;
     private final String crop;
     private long score;
-    // the last placeholder reading, or Long.MIN_VALUE when the next one is a new baseline
-    private long last = Long.MIN_VALUE;
+    // the highest placeholder reading so far, or Long.MIN_VALUE when the next one is a new baseline
+    private long highest = Long.MIN_VALUE;
     private long secondStamp;
     private int breaksThisSecond;
 
@@ -48,32 +48,36 @@ public final class Participant {
 
     /** Whether the next placeholder reading only sets a baseline, as the first one does. */
     public boolean needsBaseline() {
-        return last == Long.MIN_VALUE;
+        return highest == Long.MIN_VALUE;
     }
 
     /**
-     * Forget the last reading, so the next one is a new baseline. For when the value behind the
-     * placeholder changes for another reason than farming: a profile switch swaps in another profile's
-     * collection, and a player who was away may have had it changed meanwhile.
+     * Forget the readings so far, so the next one is a new baseline. For a profile switch, which swaps
+     * in another profile's collection once that profile has loaded.
      */
     public void rebaseline() {
-        last = Long.MIN_VALUE;
+        highest = Long.MIN_VALUE;
     }
 
     /**
      * Apply a valid placeholder reading. The first one, and the first after {@link #rebaseline}, is the
-     * baseline; each later one adds what the value grew since the reading before. A value that went
-     * down adds nothing, and so does one that grew by more than {@code maxGain} at once (0 = no limit),
-     * which is a swapped-in collection rather than farming.
+     * baseline; after that a reading adds only what it rose above the highest one so far. So a value
+     * that dips (data not loaded yet after a relog, say) and comes back adds nothing, and nor does one
+     * that grew by more than {@code maxGain} at once (0 = no limit), which is a swapped-in collection
+     * rather than farming.
      *
      * @return false when a jump past {@code maxGain} was left out
      */
     public boolean reading(long value, long maxGain) {
-        long previous = last;
-        last = value;
-        if (previous == Long.MIN_VALUE || value <= previous) {
+        long previous = highest;
+        if (previous == Long.MIN_VALUE) {
+            highest = value;
             return true;
         }
+        if (value <= previous) {
+            return true;
+        }
+        highest = value;
         long gain = value - previous;
         if (maxGain > 0 && gain > maxGain) {
             return false;

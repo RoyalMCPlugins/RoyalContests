@@ -51,12 +51,13 @@ class ParticipantTest {
     }
 
     @Test
-    void aDropAddsNothingAndLaterGainsStillCount() {
+    void aDipBeforeDataLoadsAddsNothingWhenItComesBack() {
         entry.reading(1_000, 0);
         entry.reading(1_100, 0);
-        entry.reading(10, 0);            // a profile swap nobody announced
-        entry.reading(30, 0);
-        assertEquals(120, entry.score());
+        entry.reading(0, 0);             // relogged, collection not loaded yet
+        entry.reading(1_100, 0);         // loaded again
+        entry.reading(1_130, 0);
+        assertEquals(130, entry.score());
     }
 
     @Test
