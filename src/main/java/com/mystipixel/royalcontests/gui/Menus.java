@@ -7,14 +7,21 @@ import com.mystipixel.royalcontests.config.YamlFile;
 import com.mystipixel.royalcontests.contest.Bracket;
 import com.mystipixel.royalcontests.contest.BracketTable;
 import com.mystipixel.royalcontests.contest.Contest;
+import com.mystipixel.royalcontests.contest.ContestEvent;
 import com.mystipixel.royalcontests.contest.ContestService;
+import com.mystipixel.royalcontests.contest.EventRegistry;
 import com.mystipixel.royalcontests.contest.Participant;
 import com.mystipixel.royalcontests.contest.Ranking;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
+import com.mystipixel.royalcontests.medal.MedalService;
+import com.mystipixel.royalcontests.medal.Medals;
+import com.mystipixel.royalcontests.medal.Shop;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
+import com.mystipixel.royalcontests.storage.Records.Result;
 import com.mystipixel.royalcontests.storage.RewardService;
 import com.mystipixel.royalcontests.storage.StatsCache;
 import org.bukkit.Bukkit;
@@ -26,7 +33,12 @@ import org.bukkit.plugin.Plugin;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.BiConsumer;
 
 /**
  * The player menus, all described in {@code menus.yml}: the contest hub, rewards to claim, personal
@@ -40,14 +52,23 @@ public final class Menus {
     private final Lang lang;
     private final ContestService contests;
     private final CropRegistry crops;
+    private final EventRegistry events;
     private final BracketTable brackets;
     private final RewardService rewards;
     private final StatsCache cache;
+    private final SkyblockProfiles profiles;
+    private final MedalService medals;
+    private final Shop shop;
 
     public Menus(Plugin plugin, Settings settings, Lang lang, ContestService contests, CropRegistry crops,
-                 BracketTable brackets, RewardService rewards, StatsCache cache) {
+                 BracketTable brackets, RewardService rewards, StatsCache cache, SkyblockProfiles profiles,
+                 MedalService medals, Shop shop, EventRegistry events) {
+        this.events = events;
+        this.medals = medals;
+        this.shop = shop;
+        this.profiles = profiles;
         this.plugin = plugin;
-        this.file = new YamlFile(plugin, "menus.yml", true);
+        this.file = YamlFile.text(plugin, "menus.yml");
         this.settings = settings;
         this.lang = lang;
         this.contests = contests;
@@ -59,6 +80,10 @@ public final class Menus {
 
     public void reload() {
         file.reload();
+    }
+
+    public YamlFile file() {
+        return file;
     }
 
     private ConfigurationSection section(String path) {
@@ -81,18 +106,24 @@ public final class Menus {
     }
 
     private String when(long millis) {
-        String pattern = file.yaml().getString("time-format", "HH:mm");
+        return when("time-format", millis);
+    }
+
+    private String when(String format, long millis) {
+        String pattern = file.yaml().getString(format, "HH:mm");
+        ZoneId zone = settings.displayZone();
         try {
-            return DateTimeFormatter.ofPattern(pattern).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis));
+            return DateTimeFormatter.ofPattern(pattern).withZone(zone).format(Instant.ofEpochMilli(millis));
         } catch (IllegalArgumentException badPattern) {
-            return DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis));
+            return DateTimeFormatter.ofPattern("HH:mm").withZone(zone).format(Instant.ofEpochMilli(millis));
         }
     }
 
     public void openMain(Player player) {
         Menu menu = menu("main", 4);
         String base = "main.items.";
-        menu.set(file.yaml().getInt("main.contest-slot", 11), contestItem(player), null);
+        menu.set(file.yaml().getInt("main.contest-slot", 11), contestItem(player),
+                contests.state() == ContestService.State.RUNNING ? this::openLive : null);
         menu.set(slot(base + "calendar", 13), Items.build(section(base + "calendar"), Material.CLOCK),
                 this::openCalendar);
         menu.set(slot(base + "claim", 15), Items.build(section(base + "claim"), Material.CHEST,
@@ -100,6 +131,10 @@ public final class Menus {
         menu.set(slot(base + "stats", 21), Items.build(section(base + "stats"), Material.BOOK), this::openStats);
         menu.set(slot(base + "leaderboards", 23), Items.build(section(base + "leaderboards"), Material.GOLD_INGOT),
                 this::openLeaderboards);
+        if (shop.isOpen()) {
+            menu.set(slot(base + "shop", 22), Items.build(section(base + "shop"), Material.EMERALD,
+                    "%medals%", medals.balance(player.getUniqueId()).describe(lang)), this::openShop);
+        }
         menu.set(slot(base + "close", 31), Items.build(section(base + "close"), Material.BARRIER),
                 Player::closeInventory);
         // Optional, only when configured: leave for another plugin's menu, e.g. a server menu hub.
@@ -150,37 +185,110 @@ public final class Menus {
     }
 
     public void openClaim(Player player) {
-        rewards.database().pending(player.getUniqueId()).thenAccept(list -> Bukkit.getScheduler().runTask(plugin,
-                () -> showClaim(player, list)));
+        loadClaim(player, (list, names) -> showClaim(player, list, names));
     }
 
-    private void showClaim(Player player, List<PendingReward> list) {
+    // the waiting rewards, those the player can claim now first, and the names of their profiles
+    private void loadClaim(Player player, BiConsumer<List<PendingReward>, Map<UUID, String>> then) {
+        UUID id = player.getUniqueId();
+        rewards.database().pending(id).thenAcceptBoth(profiles.names(id), (list, names) -> {
+            if (plugin.isEnabled()) {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    List<PendingReward> sorted = new ArrayList<>(list);
+                    sorted.sort(Comparator.comparing(reward -> !rewards.canClaimNow(player, reward)));
+                    then.accept(sorted, names);
+                });
+            }
+        });
+    }
+
+    // after a claim: show what is left, unless the player closed the menu or a reward opened another one
+    private void refreshClaim(Player player, Menu claimed) {
+        if (!claimed.isOpenFor(player)) {
+            return;
+        }
+        loadClaim(player, (list, names) -> {
+            if (claimed.isOpenFor(player)) {
+                showClaim(player, list, names);
+            }
+        });
+    }
+
+    private void showClaim(Player player, List<PendingReward> list, Map<UUID, String> names) {
         if (!player.isOnline()) {
             return;
         }
         Menu menu = menu("claim", 6);
         int capacity = menu.size() - 9;
+        int claimable = 0;
+        for (PendingReward reward : list) {
+            claimable += rewards.canClaimNow(player, reward) ? 1 : 0;
+        }
         for (int i = 0; i < Math.min(capacity, list.size()); i++) {
             PendingReward reward = list.get(i);
+            boolean here = i < claimable;
             CropType crop = crops.get(reward.crop());
-            menu.set(i, Items.build(section("claim.entry"), crop == null ? Material.WHEAT : crop.icon(), Material.WHEAT,
+            boolean bought = reward.bracket().equals(RewardService.SHOP);
+            Medals won = RewardService.medals(reward);
+            String entry = !here ? "claim.entry-other-profile" : bought ? "claim.entry-purchase" : "claim.entry";
+            Material icon = bought ? Material.CHEST : crop == null ? Material.WHEAT : crop.icon();
+            menu.set(i, Items.build(section(entry), icon, Material.WHEAT, "%medals%", won.isNone() ? "" : won.describe(lang),
                     "%bracket%", reward.bracketDisplay(), "%event%", reward.eventName(),
-                    "%crop%", crop == null ? reward.crop() : crop.displayName(),
+                    "%crop%", bought ? reward.eventName() : crop == null ? reward.crop() : crop.displayName(),
                     "%score%", String.valueOf(reward.score()), "%position%", String.valueOf(reward.position()),
-                    "%participants%", String.valueOf(reward.total()), "%date%", when(reward.timestamp())),
-                    who -> rewards.claim(who, reward, ok -> openClaim(who)));
+                    "%participants%", String.valueOf(reward.total()), "%date%", when(reward.timestamp()),
+                    "%profile%", names.getOrDefault(reward.profile(), lang.raw("other-profile"))), !here ? null :
+                    who -> rewards.claim(who, reward, ok -> refreshClaim(who, menu)));
         }
         if (list.isEmpty()) {
             menu.set(slot("claim.empty", 22), Items.build(section("claim.empty"), Material.GRAY_DYE), null);
-        } else {
+        } else if (claimable > 0) {
             menu.set(slot("claim.claim-all", menu.size() - 2), Items.build(section("claim.claim-all"),
-                    Material.EMERALD_BLOCK, "%count%", String.valueOf(list.size())),
+                    Material.EMERALD_BLOCK, "%count%", String.valueOf(claimable)),
                     who -> rewards.claimAll(who, count -> {
                         lang.send(who, "claimed-all", "%count%", String.valueOf(count));
-                        openClaim(who);
+                        refreshClaim(who, menu);
                     }));
         }
         menu.set(slot("claim.back", menu.size() - 5), Items.build(section("claim.back"), Material.ARROW), this::openMain);
+        finish(menu, player);
+    }
+
+    public void openShop(Player player) {
+        if (!shop.isOpen()) {
+            lang.send(player, "shop-closed");
+            return;
+        }
+        UUID id = player.getUniqueId();
+        rewards.database().purchases(id, profiles.active(id)).thenAccept(bought -> {
+            if (plugin.isEnabled()) {
+                Bukkit.getScheduler().runTask(plugin, () -> showShop(player, bought));
+            }
+        });
+    }
+
+    private void showShop(Player player, Map<String, Integer> bought) {
+        if (!player.isOnline()) {
+            return;
+        }
+        Menu menu = menu("shop", 4);
+        int slot = 0;
+        for (Shop.Item item : shop.items()) {
+            if (slot >= menu.size() - 9) {
+                break;
+            }
+            menu.set(slot++, Items.build(item.section(), Material.EMERALD, "%price%", item.price().describe(lang),
+                    "%bought%", String.valueOf(bought.getOrDefault(item.id(), 0)),
+                    "%limit%", item.limit() == 0 ? lang.raw("shop-no-limit") : String.valueOf(item.limit())),
+                    who -> medals.buy(who, item, () -> {
+                        if (menu.isOpenFor(who)) {
+                            openShop(who);
+                        }
+                    }));
+        }
+        menu.set(slot("shop.balance", menu.size() - 9), Items.build(section("shop.balance"), Material.GOLD_NUGGET,
+                "%medals%", medals.balance(player.getUniqueId()).describe(lang)), null);
+        menu.set(slot("shop.back", menu.size() - 5), Items.build(section("shop.back"), Material.ARROW), this::openMain);
         finish(menu, player);
     }
 
@@ -198,9 +306,80 @@ public final class Menus {
                     "%best%", stats == null ? "0" : String.valueOf(stats.personalBest()),
                     "%total%", stats == null ? "0" : String.valueOf(stats.totalHarvested()),
                     "%contests%", stats == null ? "0" : String.valueOf(stats.contests()),
-                    "%bracket%", best == null ? lang.raw("bracket-none") : best.displayName()), null);
+                    "%bracket%", best == null ? lang.raw("bracket-none") : best.displayName()), this::openHistory);
         }
         menu.set(slot("stats.back", menu.size() - 5), Items.build(section("stats.back"), Material.ARROW), this::openMain);
+        finish(menu, player);
+    }
+
+    /** The player's latest results. */
+    public void openHistory(Player player) {
+        rewards.database().history(player.getUniqueId(), 45).thenAccept(results -> {
+            if (plugin.isEnabled()) {
+                Bukkit.getScheduler().runTask(plugin, () -> showHistory(player, results));
+            }
+        });
+    }
+
+    private void showHistory(Player player, List<Result> results) {
+        if (!player.isOnline()) {
+            return;
+        }
+        Menu menu = menu("history", 6);
+        for (int i = 0; i < Math.min(menu.size() - 9, results.size()); i++) {
+            Result result = results.get(i);
+            CropType crop = crops.get(result.crop());
+            ContestEvent event = events.get(result.event());
+            Bracket bracket = brackets.get(result.bracket());
+            menu.set(i, Items.build(section("history.entry"), crop == null ? Material.WHEAT : crop.icon(), Material.WHEAT,
+                    "%event%", event == null ? result.event() : event.displayName(),
+                    "%crop%", crop == null ? result.crop() : crop.displayName(),
+                    "%score%", String.valueOf(result.score()),
+                    "%position%", result.position() == 0 ? "-" : String.valueOf(result.position()),
+                    "%participants%", String.valueOf(result.total()),
+                    "%bracket%", bracket != null ? bracket.displayName()
+                            : result.bracket() != null ? result.bracket() : lang.raw("bracket-none"),
+                    "%date%", when("history.date-format", result.finishedAt())), null);
+        }
+        if (results.isEmpty()) {
+            menu.set(slot("history.empty", 22), Items.build(section("history.empty"), Material.GRAY_DYE), null);
+        }
+        menu.set(slot("history.back", menu.size() - 5), Items.build(section("history.back"), Material.ARROW), this::openStats);
+        finish(menu, player);
+    }
+
+    /** The running contest's ranking, crop by crop. */
+    public void openLive(Player player) {
+        Contest contest = contests.contest();
+        if (contest == null || contests.state() != ContestService.State.RUNNING) {
+            lang.send(player, "live-none");
+            return;
+        }
+        Menu menu = menu("live", 3);
+        String lineFormat = file.yaml().getString("live.line");
+        int shown = file.yaml().getInt("live.lines", 10);
+        int slot = 0;
+        for (String cropId : contest.crops()) {
+            if (slot >= menu.size() - 9) {
+                break;
+            }
+            CropType crop = crops.get(cropId);
+            List<String> lines = new ArrayList<>();
+            for (Ranking.Placed<Participant> p : contests.standings(cropId)) {
+                if (lines.size() >= shown) {
+                    break;
+                }
+                lines.add(com.mystipixel.royalcontests.config.Text.fill(lineFormat, "%position%",
+                        String.valueOf(p.position()), "%player%", p.entry().name(), "%score%", String.valueOf(p.score()),
+                        "%bracket%", p.bracket() == null ? lang.raw("bracket-none") : p.bracket().displayName()));
+            }
+            menu.set(slot++, Items.build(section("live.entry"), crop == null ? Material.WHEAT : crop.icon(), Material.WHEAT,
+                    "%crop%", contests.cropName(contest, cropId),
+                    "%participants%", String.valueOf(contests.rankedPlayers(cropId)),
+                    "%time%", Durations.format(contests.timeLeft()),
+                    "%top%", lines.isEmpty() ? lang.raw("leaderboard-empty") : String.join("\n", lines)), this::openLive);
+        }
+        menu.set(slot("live.back", menu.size() - 5), Items.build(section("live.back"), Material.ARROW), this::openMain);
         finish(menu, player);
     }
 

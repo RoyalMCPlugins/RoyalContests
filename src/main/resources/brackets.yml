@@ -12,13 +12,20 @@
 #
 # commands : console commands run when the reward is CLAIMED
 # messages : lines sent to the player when they claim it
+# medals   : gold, silver and bronze medals added when they claim it, for the shop in
+#            shop.yml and for other plugins
 # Placeholders: %player% %uuid% %crop% (id) %crop_name% %score% %position%
 #               %participants% %bracket%
-# Rewards are saved with their commands filled in, so editing this file never
-# changes a reward someone has already earned.
+# Rewards are saved with their commands filled in (the player's name on claim), so
+# editing this file never changes a reward someone has already earned.
 #
-# The commands below are examples. Point them at your own item plugin, such as
-# "ecoitems give %player% <item> <amount>". A few seconds after startup and on
+# The commands below give vanilla items, so they work on any server. Point them at your
+# own items instead. With EcoItems, Jacob's-style rewards look like this:
+#      - "ecoitems give %player% gold_medal 1"
+#      - "ecoitems give %player% jacobs_ticket 35"
+#      - "ecoitems give %player% turbo_crop_%crop%_1 1"
+#
+# A few seconds after startup and on
 # /royalcontests reload, any command that no plugin provides is logged as a
 # warning. If no plugin provides any of a reward's commands, the claim is undone
 # and the reward stays waiting in /contests. A command that exists but goes
@@ -32,12 +39,11 @@ brackets:
     top-positions: 1
     min-participants: 10
     commands:
-      - "eco give %player% gold_medal 1"
-      - "eco give %player% silver_medal 1"
-      - "eco give %player% jacobs_ticket 35"
-      - "eco give %player% carnival_ticket 3"
-      - "eco give %player% turbo_crop_%crop%_1 1"
+      - "minecraft:give %player% minecraft:diamond 5"
+      - "minecraft:give %player% minecraft:golden_carrot 16"
     messages: []
+    medals:
+      gold: 2
 
   platinum:
     display-name: "&3&lPLATINUM"
@@ -45,12 +51,12 @@ brackets:
     top-positions: 2
     min-participants: 5
     commands:
-      - "eco give %player% gold_medal 1"
-      - "eco give %player% bronze_medal 1"
-      - "eco give %player% jacobs_ticket 30"
-      - "eco give %player% carnival_ticket 2"
-      - "eco give %player% turbo_crop_%crop%_1 1"
+      - "minecraft:give %player% minecraft:diamond 3"
+      - "minecraft:give %player% minecraft:golden_carrot 12"
     messages: []
+    medals:
+      gold: 1
+      silver: 1
 
   gold:
     display-name: "&6&lGOLD"
@@ -58,35 +64,35 @@ brackets:
     top-positions: 3
     min-participants: 3
     commands:
-      - "eco give %player% gold_medal 1"
-      - "eco give %player% jacobs_ticket 25"
-      - "eco give %player% carnival_ticket 2"
-      - "eco give %player% turbo_crop_%crop%_1 1"
+      - "minecraft:give %player% minecraft:gold_ingot 8"
+      - "minecraft:give %player% minecraft:golden_carrot 8"
     messages: []
+    medals:
+      gold: 1
 
   silver:
     display-name: "&f&lSILVER"
     top-percent: 30
     commands:
-      - "eco give %player% silver_medal 1"
-      - "eco give %player% jacobs_ticket 15"
-      - "eco give %player% carnival_ticket 1"
-      - "eco give %player% turbo_crop_%crop%_1 1"
+      - "minecraft:give %player% minecraft:iron_ingot 8"
+      - "minecraft:give %player% minecraft:golden_carrot 4"
     messages: []
+    medals:
+      silver: 1
 
   bronze:
     display-name: "&c&lBRONZE"
     top-percent: 60
     commands:
-      - "eco give %player% bronze_medal 1"
-      - "eco give %player% jacobs_ticket 10"
-      - "eco give %player% carnival_ticket 1"
-      - "eco give %player% turbo_crop_%crop%_1 1"
+      - "minecraft:give %player% minecraft:copper_ingot 8"
+      - "minecraft:give %player% minecraft:golden_carrot 2"
     messages: []
+    medals:
+      bronze: 1
 
   participation:
     display-name: "&7Participation"
     top-percent: 100
     commands:
-      - "eco give %player% jacobs_ticket 1"
+      - "minecraft:give %player% minecraft:bread 8"
     messages: []

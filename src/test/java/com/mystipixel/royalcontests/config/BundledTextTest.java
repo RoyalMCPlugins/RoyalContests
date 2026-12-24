@@ -27,7 +27,7 @@ class BundledTextTest {
 
     private static final Path SOURCES = Path.of("src", "main", "java");
     private static final List<String> FILES = List.of("config.yml", "messages.yml", "menus.yml", "crops.yml",
-            "events.yml", "brackets.yml");
+            "events.yml", "brackets.yml", "shop.yml");
     // notice(player, key, ...) in ContestService forwards its key to lang.send
     private static final Pattern MESSAGE_CALL = Pattern.compile(
             "(?:\\blang(?:\\(\\))?\\s*\\.\\s*(raw|send|sendPlain|broadcast|broadcastPlain)|\\b(notice))\\s*\\(");
@@ -43,8 +43,9 @@ class BundledTextTest {
             found++;
             assertTrue(menus.isString(m.group(1) + ".title"), "menus.yml ships " + m.group(1) + ".title");
         }
-        assertEquals(5, found, "menus opened by Menus");
+        assertEquals(8, found, "menus opened by Menus");
         assertTrue(menus.isString("leaderboards.line"), "menus.yml ships leaderboards.line");
+        assertTrue(menus.isString("live.line"), "menus.yml ships live.line");
         assertEquals("&c(missing menu item)", menus.getString("missing-item.name"));
         assertTrue(!menus.contains("missing-item.material") && !menus.contains("missing-item.lore"),
                 "missing-item keeps the menu's own material and has no lore, as the hard-coded item did");

@@ -23,7 +23,7 @@ contest-ended: "&f%event% &fhas ended! Results:"
 contest-cancelled: "&f%event% &cwas cancelled."
 
 # Results
-# %crop% %participants%
+# %crop% %participants% (players who reached the minimum score)
 results-crop: "&6&l%crop% &7(%participants% players)"
 # %position% %player% %score% %bracket% %crop%
 results-line: "  &e#%position% &f%player% &7- &6%score% &8| %bracket%"
@@ -38,6 +38,8 @@ personal-best: "&e&lNEW PERSONAL BEST! &f%score% &7%crop%"
 # %crop%
 joined: "&aYou're in! &fFarming &6%crop%&f."
 wrong-crop: "&cYou're competing in &6%crop%&c this contest — other crops don't count."
+wrong-profile: "&cYou're competing on another profile this contest. Farming on this one doesn't count."
+disqualified: "&cYou were taken out of this contest."
 # Default text for a requirement with no message of its own. %required%
 requirement-not-met: "&cYou don't meet the requirements to compete."
 
@@ -45,40 +47,106 @@ requirement-not-met: "&cYou don't meet the requirements to compete."
 # %event% %crops% %time%
 display-countdown: "&e%event% &fstarts in &6%time% &8| &6%crops%"
 display-watching: "&e%event% &8| &fFarm &6%crops% &fto join &8| &6%time%"
-# %event% %crop% %score% %position% %participants% %bracket% %time%
-display-playing: "&6%crop%&f: &e%score% &8| &f#%position%/%participants% %bracket% &8| &6%time%"
+# %event% %crop% %score% %position% %participants% %bracket% %next% %time%
+display-playing: "&6%crop%&f: &e%score% &8| &f#%position%/%participants% %bracket%%next% &8| &6%time%"
+# %next% above, while a better bracket can be reached. %missing% %bracket%
+display-next: " &8| &e+%missing% &7for %bracket%"
 
 # Rewards
 # %bracket% %crop%
 reward-waiting: "&aYou earned %bracket%&a in &6%crop%&a! Claim it with &e/contests&a."
+# %bracket% %event%
+reward-other-profile: "&cYou earned that reward on another profile. Switch to it to claim."
 # %bracket% %event%
 reward-claimed: "&aClaimed %bracket% &afrom %event%&a."
 # %bracket% %event%  (no plugin provides any of the reward's commands; it stays waiting in /contests)
 reward-failed: "&cThat reward couldn't be given right now. It's still waiting for you; please tell staff."
 # %bracket% %event%  (nothing could be given and the reward stays claimed; staff can see why in the log)
 reward-failed-lost: "&cThat reward couldn't be given. Please tell staff."
+# The database refused a finished contest's results. They are kept in unsaved-results/ and saved at
+# the next start (first line), or only in the console log if that file couldn't be written either.
+results-not-saved: "&cYour contest result couldn't be saved yet. It's kept safe and will be saved after the next restart."
+results-not-saved-lost: "&cYour contest result couldn't be saved. Please tell staff; the console has the details."
 # %bracket% %event%  (some of the reward's commands failed; staff can see which in the log)
 reward-partly-failed: "&ePart of that reward couldn't be given. Please tell staff."
+# %slots%
+reward-no-room: "&cYou need &e%slots% &cempty inventory slots to claim that."
+# %count%
+rewards-reminder: "&aYou have &e%count% &acontest reward(s) waiting. Claim them with &e/contests&a."
 # %count%
 claimed-all: "&aClaimed &e%count% &areward(s)."
 
+# Medals and the medal shop
+# %amount%
+medals-gold: "&6%amount% gold"
+medals-silver: "&f%amount% silver"
+medals-bronze: "&c%amount% bronze"
+medals-separator: "&7, "
+# %medals%
+medals-earned: "&aMedals earned: %medals%&a."
+# Where a purchase waiting in the claim menu came from
+shop-source: "Medal Shop"
+shop-no-limit: "no limit"
+shop-closed: "&cThere is no medal shop."
+# %item%
+shop-too-few: "&cYou don't have enough medals for %item%&c."
+shop-limit: "&cYou can't buy %item% &cagain."
+shop-error: "&cThe shop didn't answer. Your medals are safe; please try again."
+
 # Menus
+# In place of a profile's name when it isn't known
+other-profile: "another profile"
+live-none: "&cNo contest is running."
 leaderboard-empty: "&7No scores yet."
 leaderboard-nobody: "-"
 
 # Admin
-admin-help: "&e/royalcontests &fstart [event] [now] &7· &fstop &7· &fcancel &7· &fstatus &7· &fcalendar &7· &freload"
+admin-help: "&e/royalcontests &fstart [event] [now] &7· &fstop &7· &fcancel &7· &fstatus &7· &fcalendar &7· &fskip &7· &freload &7· &fdisqualify <player> &7· &fscore <player> set|add <points> [crop] &7· &fmedals <player> [give|take <medal> <amount>] &7· &frewards list <player>|stuck|restore <id>|paid <id>|reissue <id>"
+# Rewards a crash cut off mid-claim. %id% %player% %bracket% %event%
+admin-rewards-stuck-line: "&7#%id% &f%player% &8| &f%bracket% &8| %event%"
+admin-rewards-none-stuck: "&aNo rewards are stuck mid-claim."
+admin-rewards-restored: "&aReward #%id% can be claimed again."
+admin-rewards-paid: "&aReward #%id% is marked as given."
+admin-rewards-not-stuck: "&cReward #%id% isn't stuck mid-claim or lost."
+# %id% %player% %bracket% %event% %ago% %state%
+admin-rewards-line: "&7#%id% &f%player% &8| &f%bracket% &8| %event% &8| &7%ago% ago &8| %state%"
+reward-state-waiting: "&ewaiting"
+reward-state-claimed: "&aclaimed"
+reward-state-stuck: "&cstuck mid-claim"
+reward-state-lost: "&clost with its profile"
+# %player%
+admin-rewards-none: "&7No rewards were earned under the name %player%."
+# %id% %new%
+admin-rewards-reissued: "&aReward #%id% was given once more, as #%new%."
+admin-rewards-not-claimed: "&cReward #%id% hasn't been claimed, so there is nothing to give again. A stuck or lost one: rewards restore."
+admin-rewards-error: "&cThe database didn't answer; see the console."
+# %event% %time%
+admin-skipped: "&aSkipped %event%&a, due in &6%time%&a."
+admin-skip-none: "&cThere is no scheduled contest to skip, or the next one is skipped already."
+# %player%
+admin-unknown-player: "&cNo player called '%player%' is online."
+admin-disqualified: "&a%player% is out of this contest. Run it again to let them back in."
+admin-requalified: "&a%player% can join this contest again, from zero."
+admin-no-entry: "&c%player% has no such entry in this contest."
+# %player% %crop% %score%
+admin-score-changed: "&a%player% now has &6%score%&a in &6%crop%&a."
+# %player% %medals%
+admin-medals: "&f%player% has %medals%&f."
+admin-medals-given: "&aGave %player% %medals%&a."
+admin-medals-taken: "&aTook %medals% &afrom %player%."
+admin-medals-failed: "&cNothing changed: %player% has fewer than %medals%&c, or their profile is loading."
 # %event%
 admin-started: "&aStarting %event%&a."
 admin-already-running: "&cA contest is already counting down or running."
 admin-unknown-event: "&cNo event called '%event%' in events.yml."
-admin-stopped: "&aContest ended and paid out."
+admin-stopped: "&aContest ended. Results and rewards are being saved."
 admin-cancelled: "&aContest cancelled. No results were recorded."
 admin-nothing-running: "&cNo contest is counting down or running."
 admin-reloaded: "&aReloaded. A running contest keeps its settings until it ends."
-# %files%  (files with a YAML error; each keeps its last good copy, or the shipped copy if it was
-# already broken at startup. The console shows the line.)
-admin-reload-failed: "&cNot reloaded, could not be read: %files%. The console shows the line and which copy is in use. The rest reloaded."
+# %files%  (each file that could not be read, with the line; it keeps its last good copy)
+admin-reload-failed: "&cNot reloaded: %files%. The values from before stay in use until it is fixed. The rest reloaded."
+# %problem%  (a setting that was read but doesn't do what it says)
+admin-config-problem: "&e%problem%"
 admin-status-manual: "&7No contest scheduled (manual mode, or no events)."
 # %event% %crops% %time%
 admin-status-idle: "&fNext: %event% &fin &6%time% &7(%crops%&7)"

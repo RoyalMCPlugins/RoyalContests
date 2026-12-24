@@ -3,6 +3,8 @@ package com.mystipixel.royalcontests.storage;
 import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
+import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
 import org.bukkit.Bukkit;
@@ -33,13 +35,16 @@ public final class StatsCache implements Listener {
     private final Plugin plugin;
     private final Settings settings;
     private final CropRegistry crops;
+    private final SkyblockProfiles profiles;
     private Database database;
     private final Map<UUID, Map<String, PlayerStats>> stats = new ConcurrentHashMap<>();
-    private final Map<UUID, Integer> unclaimed = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<UUID, Integer>> unclaimed = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<UUID, Medals>> medals = new ConcurrentHashMap<>();
     private final Map<String, List<Leader>> leaders = new ConcurrentHashMap<>();
     private BukkitTask refresher;
 
-    public StatsCache(Plugin plugin, Settings settings, CropRegistry crops) {
+    public StatsCache(Plugin plugin, Settings settings, CropRegistry crops, SkyblockProfiles profiles) {
+        this.profiles = profiles;
         this.plugin = plugin;
         this.settings = settings;
         this.crops = crops;
@@ -111,7 +116,8 @@ public final class StatsCache implements Listener {
             }
             stats.put(player, byCrop);
         });
-        database.pendingCount(player).thenAccept(count -> unclaimed.put(player, count));
+        database.pendingCounts(player).thenAccept(counts -> unclaimed.put(player, counts));
+        database.medals(player).thenAccept(byProfile -> medals.put(player, byProfile));
     }
 
     public PlayerStats stats(UUID player, String crop) {
@@ -123,8 +129,29 @@ public final class StatsCache implements Listener {
         return stats.getOrDefault(player, Map.of());
     }
 
+    /** The player's medals on the profile they are on; none while it loads. */
+    public Medals medals(UUID player) {
+        Map<UUID, Medals> byProfile = medals.get(player);
+        UUID profile = profiles.active(player);
+        if (byProfile == null || profile == null && profiles.present()) {
+            return Medals.NONE;
+        }
+        return byProfile.getOrDefault(profile, Medals.NONE);
+    }
+
+    /** Rewards the player can claim now: those of the profile they are on. */
     public int unclaimed(UUID player) {
-        return unclaimed.getOrDefault(player, 0);
+        Map<UUID, Integer> counts = unclaimed.get(player);
+        if (counts == null || counts.isEmpty()) {
+            return 0;
+        }
+        int total = 0;
+        for (Map.Entry<UUID, Integer> entry : counts.entrySet()) {
+            if (profiles.canReceive(player, entry.getKey())) {
+                total += entry.getValue();
+            }
+        }
+        return total;
     }
 
     public List<Leader> leaders(String crop) {
@@ -140,5 +167,6 @@ public final class StatsCache implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         stats.remove(event.getPlayer().getUniqueId());
         unclaimed.remove(event.getPlayer().getUniqueId());
+        medals.remove(event.getPlayer().getUniqueId());
     }
 }

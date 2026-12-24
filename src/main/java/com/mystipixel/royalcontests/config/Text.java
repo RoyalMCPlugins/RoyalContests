@@ -40,6 +40,11 @@ public final class Text {
         return out;
     }
 
+    /** Text without colour codes, for the console. */
+    public static String strip(String text) {
+        return text == null ? "" : text.replaceAll("(?i)&#[0-9a-f]{6}|[&\u00a7][0-9a-fk-orx]", "");
+    }
+
     /** {@code SUGAR_CANE} → {@code Sugar Cane}. */
     public static String titleCase(String id) {
         StringBuilder out = new StringBuilder();

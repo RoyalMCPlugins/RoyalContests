@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.crop;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcontests.config.Text;
 import com.mystipixel.royalcontests.config.YamlFile;
 import org.bukkit.Material;
@@ -30,15 +31,20 @@ public final class CropRegistry {
     private final Map<String, CropType> crops = new LinkedHashMap<>();
     private final Map<Material, CropType> byBlock = new EnumMap<>(Material.class);
 
-    public CropRegistry(Plugin plugin) {
+    public CropRegistry(Plugin plugin) throws BadYamlException {
         this.file = new YamlFile(plugin, "crops.yml", false);
         this.logger = plugin.getLogger();
         load();
     }
 
+    /** Read the file again; when it can't be read, the last good copy stays in use. */
     public void reload() {
         file.reload();
         load();
+    }
+
+    public YamlFile file() {
+        return file;
     }
 
     private void load() {
@@ -55,6 +61,11 @@ public final class CropRegistry {
                 continue;
             }
             String key = id.toLowerCase(Locale.ROOT);
+            if (key.length() > com.mystipixel.royalcontests.storage.Database.MAX_EVENT_OR_CROP_ID) {
+                logger.warning("crops." + id + ": the id is longer than "
+                        + com.mystipixel.royalcontests.storage.Database.MAX_EVENT_OR_CROP_ID
+                        + " characters, which MySQL storage can't hold; its results would be refused. Shorten it.");
+            }
             Set<Material> blocks = materials(c.getStringList("blocks"), "crops." + id + ".blocks");
             if (blocks.isEmpty()) {
                 logger.warning("crops." + id + " has no valid blocks; skipped.");

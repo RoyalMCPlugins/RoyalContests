@@ -1,0 +1,48 @@
+# RoyalContests shop.yml
+# What players buy with the medals they win (`medals:` in brackets.yml). Opened from the
+# contest hub or with /contests shop.
+#
+#    material, name, lore : the menu item
+#    price                : gold, silver and bronze medals; at least one is needed
+#    limit                : how often one player can buy it, ever (a profile, with
+#                           RoyalSkyblock). Leave out for no limit.
+#    commands             : console commands. %player% %uuid%
+#    messages             : lines sent to the player
+#
+# Lore placeholders: %price% %bought% %limit%
+# A purchase is stored with its commands. If they can't run (no plugin provides them, the
+# player left), it waits in the claim menu. A command that exists but goes wrong, such as
+# one with a bad item id, can't be detected: buy each item once to test it.
+# An item with a mistake in its price or limit is not sold, and named in the console.
+
+# false: no shop, and no button in the hub.
+enabled: false
+
+items:
+  golden_carrots:
+    material: golden_carrot
+    name: "&6Golden Carrots &7x32"
+    lore:
+      - "&7Price: %price%"
+      - ""
+      - "&eClick to buy."
+    price:
+      bronze: 2
+    commands:
+      - "minecraft:give %player% minecraft:golden_carrot 32"
+  farmers_hoe:
+    material: diamond_hoe
+    name: "&bFarmer's Hoe"
+    lore:
+      - "&7A diamond hoe with Fortune II."
+      - ""
+      - "&7Price: %price%"
+      - "&7Bought: &f%bought%/%limit%"
+      - ""
+      - "&eClick to buy."
+    price:
+      gold: 1
+      silver: 2
+    limit: 1
+    commands:
+      - "minecraft:give %player% minecraft:diamond_hoe[minecraft:enchantments={fortune:2}] 1"

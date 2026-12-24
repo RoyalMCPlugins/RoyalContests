@@ -1,6 +1,7 @@
 package com.mystipixel.royalcontests.crop;
 
 import org.bukkit.Chunk;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -18,6 +19,7 @@ import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * Remembers which {@code natural-only} crop blocks a player placed, so they never score.
@@ -28,11 +30,12 @@ import java.util.List;
 public final class PlacedBlocks implements Listener {
 
     private final NamespacedKey key;
-    private final CropRegistry crops;
+    private final Predicate<Material> tracked;
 
-    public PlacedBlocks(Plugin plugin, CropRegistry crops) {
+    /** @param tracked whether any crop cares that a player placed this block */
+    public PlacedBlocks(Plugin plugin, Predicate<Material> tracked) {
         this.key = new NamespacedKey(plugin, "placed");
-        this.crops = crops;
+        this.tracked = tracked;
     }
 
     private static int pack(Block block) {
@@ -100,7 +103,7 @@ public final class PlacedBlocks implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlace(BlockPlaceEvent event) {
         Block block = event.getBlockPlaced();
-        if (crops.tracksPlacement(block.getType())) {
+        if (tracked.test(block.getType())) {
             mark(block);
         }
     }
@@ -108,7 +111,7 @@ public final class PlacedBlocks implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onGrow(BlockGrowEvent event) {
         // fires for every crop on the server; only a tracked block can carry a mark that matters
-        if (crops.tracksPlacement(event.getNewState().getType())) {
+        if (tracked.test(event.getNewState().getType())) {
             unmark(event.getBlock());
         }
     }

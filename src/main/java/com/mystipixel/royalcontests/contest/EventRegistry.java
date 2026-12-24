@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.contest;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcontests.config.Durations;
 import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.config.YamlFile;
@@ -32,7 +33,7 @@ public final class EventRegistry {
     private final Map<String, ContestEvent> events = new LinkedHashMap<>();
     private final List<String> rotation = new ArrayList<>();
 
-    public EventRegistry(Plugin plugin, Settings settings, CropRegistry crops) {
+    public EventRegistry(Plugin plugin, Settings settings, CropRegistry crops) throws BadYamlException {
         this.file = new YamlFile(plugin, "events.yml", false);
         this.settings = settings;
         this.crops = crops;
@@ -40,9 +41,14 @@ public final class EventRegistry {
         load();
     }
 
+    /** Read the file again; when it can't be read, the last good copy stays in use. */
     public void reload() {
         file.reload();
         load();
+    }
+
+    public YamlFile file() {
+        return file;
     }
 
     private void load() {
@@ -56,6 +62,11 @@ public final class EventRegistry {
                     continue;
                 }
                 String key = id.toLowerCase(Locale.ROOT);
+                if (key.length() > com.mystipixel.royalcontests.storage.Database.MAX_EVENT_OR_CROP_ID) {
+                    logger.warning("events." + id + ": the id is longer than "
+                            + com.mystipixel.royalcontests.storage.Database.MAX_EVENT_OR_CROP_ID
+                            + " characters, which MySQL storage can't hold; its results would be refused. Shorten it.");
+                }
                 List<String> cropIds = new ArrayList<>();
                 for (String crop : e.getStringList("crops")) {
                     if (crops.get(crop) == null) {
@@ -96,6 +107,11 @@ public final class EventRegistry {
 
     public Collection<ContestEvent> all() {
         return Collections.unmodifiableCollection(events.values());
+    }
+
+    /** The events the schedule can run. */
+    public List<ContestEvent> scheduled() {
+        return rotation.stream().distinct().map(events::get).toList();
     }
 
     public boolean isEmpty() {
