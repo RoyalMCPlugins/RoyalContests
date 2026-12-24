@@ -15,6 +15,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
+import com.mystipixel.royalcontests.hook.RewardCoins;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 
 import java.io.File;
@@ -55,10 +56,13 @@ public final class RewardService {
     private final Set<String> keptUnsaved = new HashSet<>();
     private final SkyblockSave skyblock;
     private final SkyblockProfiles profiles;
+    private final RewardCoins coins;
 
     public RewardService(Plugin plugin, Database database, Settings settings, Lang lang,
-                         BracketTable brackets, StatsCache cache, SkyblockProfiles profiles) {
+                         BracketTable brackets, StatsCache cache, SkyblockProfiles profiles,
+                         RewardCoins coins) {
         this.profiles = profiles;
+        this.coins = coins;
         this.plugin = plugin;
         this.database = database;
         this.settings = settings;
@@ -381,7 +385,10 @@ public final class RewardService {
                 putBack(owner, reward, null, done);
                 return;
             }
+            double before = coins.before(player);
             Outcome outcome = run(player, reward);
+            coins.paid(player, before, SHOP.equals(reward.bracket()) ? "medal-shop" : "reward",
+                    Text.strip(reward.bracketDisplay()), Text.strip(reward.eventName()));
             if (outcome.nothingGiven()) {
                 putBack(owner, reward, player, done);
                 return;
