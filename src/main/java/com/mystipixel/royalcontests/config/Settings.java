@@ -157,6 +157,11 @@ public final class Settings extends YamlFile {
         return yaml().getString("scoring.placeholder", "%aurora_collections_farming_%collection%_count_raw%");
     }
 
+    /** Placeholder scoring: the most a reading may add at once; a bigger jump is left out. 0 = no limit. */
+    public long maxPlaceholderGain() {
+        return Math.max(0L, yaml().getLong("scoring.max-placeholder-gain", 0L));
+    }
+
     /** Breaks per second past which a player's extra breaks stop counting; 0 for no limit. */
     public int maxBreaksPerSecond() {
         return Math.max(0, yaml().getInt("scoring.max-breaks-per-second", 30));

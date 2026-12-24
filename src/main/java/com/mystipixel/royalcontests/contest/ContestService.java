@@ -455,8 +455,9 @@ public final class ContestService implements Listener {
             lang.send(player, "joined", "%crop%", crop.displayName());
             settings.playSound(player, "join");
         }
-        if (settings.scoring() == Settings.Scoring.PLACEHOLDER && entry.snapshot() == Long.MIN_VALUE) {
-            readPlaceholder(player, crop).ifPresent(entry::reading);
+        if (settings.scoring() == Settings.Scoring.PLACEHOLDER && entry.needsBaseline()) {
+            Participant joined = entry;
+            readPlaceholder(player, crop).ifPresent(value -> apply(player, joined, value));
         }
         if (!entry.withinRate(settings.maxBreaksPerSecond(), System.currentTimeMillis())) {
             return null;
@@ -480,6 +481,33 @@ public final class ContestService implements Listener {
         return OptionalLong.of((long) value);
     }
 
+    private void apply(Player player, Participant entry, long value) {
+        long limit = settings.maxPlaceholderGain();
+        long before = entry.score();
+        if (!entry.reading(value, limit)) {
+            plugin.getLogger().warning(player.getName() + "'s " + entry.crop() + " collection jumped by more than "
+                    + "scoring.max-placeholder-gain (" + limit + ") at once; that jump was not counted. Score stays "
+                    + before + ".");
+        }
+    }
+
+    /**
+     * The value behind a player's scoring placeholder changed for another reason than farming, such as
+     * a RoyalSkyblock profile switch: their next reading starts a new baseline instead of counting the
+     * difference.
+     */
+    public void rebaseline(UUID player) {
+        if (contest == null) {
+            return;
+        }
+        for (String cropId : contest.crops()) {
+            Participant entry = contest.entry(player, cropId);
+            if (entry != null) {
+                entry.rebaseline();
+            }
+        }
+    }
+
     private void pollPlaceholders() {
         pollPlaceholders(contest);
     }
@@ -493,7 +521,7 @@ public final class ContestService implements Listener {
             for (Participant entry : target.entries(cropId)) {
                 Player player = Bukkit.getPlayer(entry.player());
                 if (player != null) {
-                    readPlaceholder(player, crop).ifPresent(entry::reading);
+                    readPlaceholder(player, crop).ifPresent(value -> apply(player, entry, value));
                 }
             }
         }

@@ -54,13 +54,19 @@ scoring:
   # blocks:      `points` per block broken (crops.yml).
   # drops:       crop items that actually drop, so Fortune counts. Plugins that pocket
   #              drops (auto-pickup, sacks) hide them; use placeholder mode with those.
-  # placeholder: the change in a collection placeholder since the player joined.
-  #              Needs PlaceholderAPI.
+  # placeholder: how much a collection placeholder grows while the contest runs.
+  #              Needs PlaceholderAPI. A reading adds only what it rose above the
+  #              highest one so far. A RoyalSkyblock profile switch starts a new
+  #              baseline, so another profile's collection never counts.
   mode: blocks
   # For placeholder mode. %collection% is the crop's `collection` id from crops.yml.
   #   AuroraCollections: "%aurora_collections_farming_%collection%_count_raw%"
   #   EcoCollections:    "%ecocollections_%collection%_amount%"  (check your version)
   placeholder: "%aurora_collections_farming_%collection%_count_raw%"
+  # Placeholder mode: the most one reading (about a second) may add. A bigger jump is
+  # left out and logged, as it is a swapped-in collection rather than farming. Set it
+  # above what your best gear farms in a second. 0 = no limit.
+  max-placeholder-gain: 0
   # Breaks past this many per second don't count (macro / insta-break guard). 0 = off.
   max-breaks-per-second: 30
   # Whether crops harvested inside RoyalRegen zones count. They regrow on a timer, so by

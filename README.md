@@ -44,8 +44,11 @@ marked `natural-only`), the player isn't in creative, and it isn't inside a Roya
 column that falls. Placed blocks are tracked per chunk and follow pistons.
 
 **Scoring modes.** `blocks`: points per block. `drops`: crop items actually dropped, so Fortune
-counts. `placeholder`: the change in a collection placeholder (AuroraCollections, EcoCollections…)
-since the player joined.
+counts. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
+while the contest runs. A reading adds only what it rose above the highest one so far, and a
+RoyalSkyblock profile switch starts a new baseline, so switching to a richer profile adds nothing and
+switching to a poorer one takes nothing away. `scoring.max-placeholder-gain` can also leave out any single jump that
+is too big to be farming.
 
 **Lock-in.** With `contest.lock-in`, your first scoring crop is the only one you compete in, as on
 Hypixel. Without it, you compete in every crop you farm, each ranked separately.
