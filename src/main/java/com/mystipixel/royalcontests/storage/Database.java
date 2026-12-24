@@ -16,7 +16,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -44,6 +46,11 @@ public final class Database {
      * leaves this state within a tick; a row still here after a restart was cut off mid-claim.
      */
     public static final int PAYING = 2;
+    /**
+     * {@code pending_rewards.claimed}: lost with the RoyalSkyblock profile it was earned on. Kept, so staff can
+     * give it back.
+     */
+    public static final int LOST = 3;
     /** Longest id the MySQL columns hold: brackets, then events and crops. */
     public static final int MAX_BRACKET_ID = 32;
     public static final int MAX_EVENT_OR_CROP_ID = 64;
@@ -103,12 +110,13 @@ public final class Database {
                     + "personal_best BIGINT DEFAULT 0, bracket VARCHAR(32) NOT NULL, "
                     + "bracket_display " + text + " NOT NULL, position INT DEFAULT 0, "
                     + "total_participants INT DEFAULT 0, commands TEXT NOT NULL, timestamp BIGINT NOT NULL, "
-                    + "claimed INT DEFAULT 0)");
+                    + "claimed INT DEFAULT 0, profile VARCHAR(36))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS contest_results ("
                     + "id " + autoId + ", contest_id VARCHAR(96) NOT NULL, event VARCHAR(64) NOT NULL, "
                     + "crop VARCHAR(64) NOT NULL, uuid VARCHAR(36) NOT NULL, player_name VARCHAR(64) NOT NULL, "
                     + "score BIGINT NOT NULL, position INT NOT NULL, participants INT NOT NULL, "
                     + "bracket VARCHAR(32), finished_at BIGINT NOT NULL)");
+            addColumn(c, s, "pending_rewards", "profile", "VARCHAR(36)");
             // leaderboards sort player_stats by crop and best, and look up each leader's latest name by uuid
             if (!mysql) {
                 s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_rewards_uuid ON pending_rewards(uuid, claimed)");
@@ -123,6 +131,18 @@ public final class Database {
                 widenDisplayColumns(c, s);
             }
         }
+    }
+
+    // a nullable column, so an older version of the plugin still works with the table
+    private static void addColumn(Connection c, Statement s, String table, String column, String type) throws SQLException {
+        try (ResultSet rs = s.executeQuery("SELECT * FROM " + table + " WHERE 1 = 0")) {
+            for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+                if (rs.getMetaData().getColumnName(i).equalsIgnoreCase(column)) {
+                    return;
+                }
+            }
+        }
+        s.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
     }
 
     /**
@@ -414,7 +434,7 @@ public final class Database {
     private static int insertReward(Connection c, PendingReward reward) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO pending_rewards (uuid, player_name, "
                 + "event_name, crop, score, personal_best, bracket, bracket_display, position, "
-                + "total_participants, commands, timestamp, claimed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                + "total_participants, commands, timestamp, claimed, profile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
                 Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, reward.player().toString());
             ps.setString(2, reward.playerName());
@@ -428,6 +448,7 @@ public final class Database {
             ps.setInt(10, reward.total());
             ps.setString(11, String.join("||", reward.actions()));
             ps.setLong(12, reward.timestamp());
+            ps.setString(13, reward.profile() == null ? null : reward.profile().toString());
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
                 return keys.next() ? keys.getInt(1) : -1;
@@ -450,7 +471,8 @@ public final class Database {
                                 rs.getString("event_name"), rs.getString("crop"), rs.getLong("score"),
                                 rs.getLong("personal_best"), rs.getString("bracket"),
                                 rs.getString("bracket_display"), rs.getInt("position"),
-                                rs.getInt("total_participants"), actions, rs.getLong("timestamp")));
+                                rs.getInt("total_participants"), actions, rs.getLong("timestamp"),
+                                uuid(rs.getString("profile"))));
                     }
                 }
             }
@@ -458,14 +480,55 @@ public final class Database {
         });
     }
 
-    public CompletableFuture<Integer> pendingCount(UUID player) {
+    private static UUID uuid(String raw) {
+        return raw == null || raw.isEmpty() ? null : UUID.fromString(raw);
+    }
+
+    /** How many rewards a player has waiting, per profile; the null key is for those on no profile. */
+    public CompletableFuture<Map<UUID, Integer>> pendingCounts(UUID player) {
         return submit("counting rewards", c -> {
             try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT COUNT(*) FROM pending_rewards WHERE uuid = ? AND claimed = 0")) {
+                    "SELECT profile, COUNT(*) AS waiting FROM pending_rewards WHERE uuid = ? AND claimed = 0 GROUP BY profile")) {
                 ps.setString(1, player.toString());
+                Map<UUID, Integer> out = new HashMap<>();
                 try (ResultSet rs = ps.executeQuery()) {
-                    return rs.next() ? rs.getInt(1) : 0;
+                    while (rs.next()) {
+                        out.put(uuid(rs.getString("profile")), rs.getInt("waiting"));
+                    }
                 }
+                return out;
+            }
+        });
+    }
+
+    /**
+     * Give the rewards a player has waiting on one profile to a player on another: a coop member who left and
+     * was paid out, or one whose things were claimed by the coop. Safe to repeat.
+     */
+    public CompletableFuture<Integer> moveRewards(UUID player, UUID from, UUID toPlayer, UUID to) {
+        return submit("moving rewards to another profile", c -> {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE pending_rewards SET uuid = ?, profile = ? "
+                    + "WHERE uuid = ? AND profile = ? AND claimed = ?")) {
+                ps.setString(1, toPlayer.toString());
+                ps.setString(2, to.toString());
+                ps.setString(3, player.toString());
+                ps.setString(4, from.toString());
+                ps.setInt(5, UNCLAIMED);
+                return ps.executeUpdate();
+            }
+        });
+    }
+
+    /** The profile a player's rewards were earned on is gone, and they with it. */
+    public CompletableFuture<Integer> loseRewards(UUID player, UUID profile) {
+        return submit("dropping a profile's rewards", c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE pending_rewards SET claimed = ? WHERE uuid = ? AND profile = ? AND claimed = ?")) {
+                ps.setInt(1, LOST);
+                ps.setString(2, player.toString());
+                ps.setString(3, profile.toString());
+                ps.setInt(4, UNCLAIMED);
+                return ps.executeUpdate();
             }
         });
     }
@@ -525,14 +588,17 @@ public final class Database {
         });
     }
 
-    /** Settle a stuck reward by staff: back to claimable, or marked paid. True if it was stuck. */
+    /**
+     * Settle a stuck reward by staff: back to claimable, or marked paid. A reward lost with its profile can be
+     * given back too; it is then claimable on any profile. True if there was something to settle.
+     */
     public CompletableFuture<Boolean> settleStuck(int id, boolean giveBack) {
         return submit("settling a stuck reward", c -> {
-            try (PreparedStatement ps = c.prepareStatement(
-                    "UPDATE pending_rewards SET claimed = ? WHERE id = ? AND claimed = ?")) {
-                ps.setInt(1, giveBack ? UNCLAIMED : CLAIMED);
-                ps.setInt(2, id);
-                ps.setInt(3, PAYING);
+            try (PreparedStatement ps = c.prepareStatement(giveBack
+                    ? "UPDATE pending_rewards SET profile = CASE WHEN claimed = " + LOST + " THEN NULL ELSE profile END, "
+                    + "claimed = " + UNCLAIMED + " WHERE id = ? AND claimed IN (" + PAYING + ", " + LOST + ")"
+                    : "UPDATE pending_rewards SET claimed = " + CLAIMED + " WHERE id = ? AND claimed = " + PAYING)) {
+                ps.setInt(1, id);
                 return ps.executeUpdate() == 1;
             }
         });

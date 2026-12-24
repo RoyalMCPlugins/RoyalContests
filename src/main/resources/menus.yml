@@ -100,6 +100,15 @@ claim:
       - "&7Earned: &f%date%"
       - ""
       - "&eClick to claim."
+  # RoyalSkyblock: a reward earned on another profile. Also %profile%
+  entry-other-profile:
+    name: "%bracket% &8— &7%crop%"
+    lore:
+      - "&7%event%"
+      - "&7Score: &6%score% &8| &7Place: &e#%position%&7/%participants%"
+      - "&7Earned: &f%date%"
+      - ""
+      - "&cSwitch to &e%profile% &cto claim."
   empty:
     slot: 22
     material: gray_dye

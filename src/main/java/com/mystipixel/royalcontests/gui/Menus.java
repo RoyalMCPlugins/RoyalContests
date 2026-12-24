@@ -12,6 +12,7 @@ import com.mystipixel.royalcontests.contest.Participant;
 import com.mystipixel.royalcontests.contest.Ranking;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
@@ -26,7 +27,12 @@ import org.bukkit.plugin.Plugin;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.BiConsumer;
 
 /**
  * The player menus, all described in {@code menus.yml}: the contest hub, rewards to claim, personal
@@ -43,9 +49,11 @@ public final class Menus {
     private final BracketTable brackets;
     private final RewardService rewards;
     private final StatsCache cache;
+    private final SkyblockProfiles profiles;
 
     public Menus(Plugin plugin, Settings settings, Lang lang, ContestService contests, CropRegistry crops,
-                 BracketTable brackets, RewardService rewards, StatsCache cache) {
+                 BracketTable brackets, RewardService rewards, StatsCache cache, SkyblockProfiles profiles) {
+        this.profiles = profiles;
         this.plugin = plugin;
         this.file = YamlFile.text(plugin, "menus.yml");
         this.settings = settings;
@@ -155,8 +163,21 @@ public final class Menus {
     }
 
     public void openClaim(Player player) {
-        rewards.database().pending(player.getUniqueId()).thenAccept(list -> Bukkit.getScheduler().runTask(plugin,
-                () -> showClaim(player, list)));
+        loadClaim(player, (list, names) -> showClaim(player, list, names));
+    }
+
+    // the waiting rewards, those the player can claim now first, and the names of their profiles
+    private void loadClaim(Player player, BiConsumer<List<PendingReward>, Map<UUID, String>> then) {
+        UUID id = player.getUniqueId();
+        rewards.database().pending(id).thenAcceptBoth(profiles.names(id), (list, names) -> {
+            if (plugin.isEnabled()) {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    List<PendingReward> sorted = new ArrayList<>(list);
+                    sorted.sort(Comparator.comparing(reward -> !rewards.canClaimNow(player, reward)));
+                    then.accept(sorted, names);
+                });
+            }
+        });
     }
 
     // after a claim: show what is left, unless the player closed the menu or a reward opened another one
@@ -164,34 +185,40 @@ public final class Menus {
         if (!claimed.isOpenFor(player)) {
             return;
         }
-        rewards.database().pending(player.getUniqueId()).thenAccept(list -> Bukkit.getScheduler().runTask(plugin, () -> {
+        loadClaim(player, (list, names) -> {
             if (claimed.isOpenFor(player)) {
-                showClaim(player, list);
+                showClaim(player, list, names);
             }
-        }));
+        });
     }
 
-    private void showClaim(Player player, List<PendingReward> list) {
+    private void showClaim(Player player, List<PendingReward> list, Map<UUID, String> names) {
         if (!player.isOnline()) {
             return;
         }
         Menu menu = menu("claim", 6);
         int capacity = menu.size() - 9;
+        int claimable = 0;
+        for (PendingReward reward : list) {
+            claimable += rewards.canClaimNow(player, reward) ? 1 : 0;
+        }
         for (int i = 0; i < Math.min(capacity, list.size()); i++) {
             PendingReward reward = list.get(i);
+            boolean here = i < claimable;
             CropType crop = crops.get(reward.crop());
-            menu.set(i, Items.build(section("claim.entry"), crop == null ? Material.WHEAT : crop.icon(), Material.WHEAT,
+            menu.set(i, Items.build(section(here ? "claim.entry" : "claim.entry-other-profile"), crop == null ? Material.WHEAT : crop.icon(), Material.WHEAT,
                     "%bracket%", reward.bracketDisplay(), "%event%", reward.eventName(),
                     "%crop%", crop == null ? reward.crop() : crop.displayName(),
                     "%score%", String.valueOf(reward.score()), "%position%", String.valueOf(reward.position()),
-                    "%participants%", String.valueOf(reward.total()), "%date%", when(reward.timestamp())),
+                    "%participants%", String.valueOf(reward.total()), "%date%", when(reward.timestamp()),
+                    "%profile%", names.getOrDefault(reward.profile(), lang.raw("other-profile"))), !here ? null :
                     who -> rewards.claim(who, reward, ok -> refreshClaim(who, menu)));
         }
         if (list.isEmpty()) {
             menu.set(slot("claim.empty", 22), Items.build(section("claim.empty"), Material.GRAY_DYE), null);
-        } else {
+        } else if (claimable > 0) {
             menu.set(slot("claim.claim-all", menu.size() - 2), Items.build(section("claim.claim-all"),
-                    Material.EMERALD_BLOCK, "%count%", String.valueOf(list.size())),
+                    Material.EMERALD_BLOCK, "%count%", String.valueOf(claimable)),
                     who -> rewards.claimAll(who, count -> {
                         lang.send(who, "claimed-all", "%count%", String.valueOf(count));
                         refreshClaim(who, menu);
