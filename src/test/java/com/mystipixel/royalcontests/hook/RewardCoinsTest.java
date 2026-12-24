@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -13,14 +14,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RewardCoinsTest {
 
+    private boolean online = true;
     private final Player player = (Player) Proxy.newProxyInstance(getClass().getClassLoader(),
-            new Class<?>[]{Player.class}, (proxy, method, args) -> null);
+            new Class<?>[]{Player.class}, (proxy, method, args) -> method.getName().equals("isOnline") ? online : null);
     private final List<String> reported = new ArrayList<>();
     private double balance;
 
     private RewardCoins coins(boolean econGuard) {
         return new RewardCoins(() -> econGuard, p -> balance,
-                (p, action, amount, after, item, note) -> reported.add(action + " " + amount + " " + after + " " + item));
+                (p, action, amount, after, item, note) -> reported.add(action + " " + amount + " " + after + " " + item), Logger.getAnonymousLogger());
     }
 
     private void reward(RewardCoins coins, double from, double to) {
@@ -47,9 +49,16 @@ class RewardCoinsTest {
     void withoutEconGuardTheBalanceIsNeverRead() {
         RewardCoins coins = new RewardCoins(() -> false, p -> {
             throw new AssertionError("read the balance");
-        }, (p, action, amount, after, item, note) -> reported.add(action));
+        }, (p, action, amount, after, item, note) -> reported.add(action), Logger.getAnonymousLogger());
         coins.paid(player, coins.before(player), "reward", null, null);
         assertFalse(coins.active());
+        assertTrue(reported.isEmpty());
+    }
+
+    @Test
+    void aPlayerTheRewardKickedIsNotReported() {
+        online = false;
+        reward(coins(true), 10, 90);
         assertTrue(reported.isEmpty());
     }
 
@@ -64,7 +73,7 @@ class RewardCoinsTest {
     void anEconomyThatFailsDoesNotReachTheReward() {
         RewardCoins coins = new RewardCoins(() -> true, p -> {
             throw new IllegalStateException("economy down");
-        }, (p, action, amount, after, item, note) -> reported.add(action));
+        }, (p, action, amount, after, item, note) -> reported.add(action), Logger.getAnonymousLogger());
         coins.paid(player, coins.before(player), "reward", null, null);
         coins.paid(player, 10, "reward", null, null);
         assertTrue(reported.isEmpty());

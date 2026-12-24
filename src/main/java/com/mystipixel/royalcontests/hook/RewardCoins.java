@@ -8,6 +8,8 @@ import org.bukkit.plugin.Plugin;
 import java.math.BigDecimal;
 import java.util.function.BooleanSupplier;
 import java.util.function.ToDoubleFunction;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Tells EconGuard about the coins a reward paid. Rewards are console commands, so the amount is what the
@@ -28,9 +30,12 @@ public final class RewardCoins {
     private final BooleanSupplier present;
     private final ToDoubleFunction<Player> balances;
     private final Report report;
+    private final Logger logger;
+    private boolean warned;
 
     public RewardCoins(Plugin plugin) {
-        EconGuardReporter guard = new EconGuardReporter(plugin.getLogger());
+        this.logger = plugin.getLogger();
+        EconGuardReporter guard = new EconGuardReporter(logger);
         VaultEconomy economy = new VaultEconomy(plugin);
         this.present = guard::isPresent;
         this.balances = player -> economy.isReady() ? economy.balance(player) : Double.NaN;
@@ -39,10 +44,11 @@ public final class RewardCoins {
                 EconGuardReporter.fit(item), EconGuardReporter.fit(note));
     }
 
-    RewardCoins(BooleanSupplier present, ToDoubleFunction<Player> balances, Report report) {
+    RewardCoins(BooleanSupplier present, ToDoubleFunction<Player> balances, Report report, Logger logger) {
         this.present = present;
         this.balances = balances;
         this.report = report;
+        this.logger = logger;
     }
 
     /** Whether EconGuard is there to report to. */
@@ -60,7 +66,8 @@ public final class RewardCoins {
         if (!Double.isFinite(before)) {
             return;
         }
-        double after = balance(player);
+        // a player the reward kicked may read as another balance
+        double after = player.isOnline() ? balance(player) : Double.NaN;
         if (!Double.isFinite(after) || after <= before) {
             return;
         }
@@ -73,6 +80,12 @@ public final class RewardCoins {
         try {
             return balances.applyAsDouble(player);
         } catch (RuntimeException | LinkageError unreadable) {
+            if (!warned) {
+                warned = true;
+                logger.log(Level.WARNING, "Could not read a Vault balance, so coins paid by rewards are not reported"
+                        + " to EconGuard. The rewards themselves are not affected. Further failures are not logged.",
+                        unreadable);
+            }
             return Double.NaN;
         }
     }
