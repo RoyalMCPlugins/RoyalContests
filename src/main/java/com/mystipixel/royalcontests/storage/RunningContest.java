@@ -11,7 +11,12 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -31,20 +36,23 @@ public final class RunningContest {
 
     private final DataFile file;
     private final Logger logger;
-    // runs its argument on the database worker, which keeps writes and the final delete in order
-    private final Consumer<Runnable> worker;
+    // a thread of its own, so a database that doesn't answer holds up neither a save nor the final delete
+    private final ExecutorService files = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "RoyalContests-Files");
+        thread.setDaemon(true);
+        return thread;
+    });
     private boolean warned;
 
-    public RunningContest(File dataFolder, Logger logger, Consumer<Runnable> worker) {
+    public RunningContest(File dataFolder, Logger logger) {
         this.file = DataFile.of(dataFolder, "running-contest.yml");
         this.logger = logger;
-        this.worker = worker;
     }
 
     /** Write this state in the background. */
     public void save(Saved contest) {
         YamlConfiguration yaml = write(contest);
-        worker.accept(() -> {
+        files.execute(() -> {
             try {
                 file.save(yaml);
             } catch (IOException failed) {
@@ -59,11 +67,31 @@ public final class RunningContest {
 
     /** Forget the contest, in the background, after any save still waiting. */
     public void clear() {
-        worker.accept(this::clearNow);
+        try {
+            files.execute(this::delete);
+        } catch (RejectedExecutionException closed) {
+            delete();   // the server is stopping, and nothing else writes the file any more
+        }
     }
 
-    /** Forget the contest now. On the worker. */
-    public void clearNow() {
+    /** Run something on the thread these files are written on, after what is already waiting. */
+    public <T> CompletableFuture<T> onFiles(Supplier<T> task) {
+        return CompletableFuture.supplyAsync(task, files);
+    }
+
+    /** Finish what is waiting, on shutdown. Before the database closes: saving results starts here. */
+    public void close() {
+        files.shutdown();
+        try {
+            if (!files.awaitTermination(5, TimeUnit.SECONDS)) {
+                logger.warning("The running contest was still being written at shutdown.");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void delete() {
         delete(file.file());
         delete(file.backup());
     }

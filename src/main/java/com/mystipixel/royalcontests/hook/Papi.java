@@ -15,10 +15,12 @@ public final class Papi {
 
     private static final Pattern UNRESOLVED = Pattern.compile("%[^%\\s]+%");
     private static final Pattern COLOR = Pattern.compile("(?i)[&\u00a7]#[0-9a-f]{6}|[&\u00a7][0-9a-fk-orx]");
-    // digits with or without thousands separators, a decimal part, then k/m/b/t when no word follows
+    // digits with or without thousands separators, a decimal part and an exponent; then k/m/b/t when no word
+    // follows, but not the m of "30m", which is as likely minutes
     private static final Pattern NUMBER = Pattern.compile("((?:(?<![\\p{L}\\d])-)?"
-            + "(?:\\d{1,3}(?:[,'_\u00a0\u202f]\\d{3})+(?!\\d)|\\d+)(?:\\.\\d+)?)(?:([kKmMbBtT])(?![\\p{L}\\d]))?");
-    private static final Pattern SEPARATORS = Pattern.compile("[,'_\u00a0\u202f]");
+            + "(?:\\d{1,3}(?:,\\d{2,3})*,\\d{3}(?!\\d)|\\d{1,3}(?:[ '_\u00a0\u202f]\\d{3})+(?!\\d)|\\d+)"
+            + "(?:\\.\\d+)?(?:[eE]\\d+)?)(?:((?<=\\.\\d{1,9})m|[kKMbBtT])(?![\\p{L}\\d]))?");
+    private static final Pattern SEPARATORS = Pattern.compile("[, '_\u00a0\u202f]");
 
     private Papi() {
     }

@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.storage;
 
+import com.mystipixel.royalcommon.config.DataFile;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.Result;
 import org.bukkit.configuration.ConfigurationSection;
@@ -68,7 +69,7 @@ public final class UnsavedResults {
             if (!folder.isDirectory() && !folder.mkdirs()) {
                 throw new IOException("could not create " + folder);
             }
-            yaml.save(file);
+            DataFile.of(folder, file.getName()).save(yaml);   // whole or not at all
             return file;
         } catch (IOException failed) {
             logger.log(Level.SEVERE, "Could not write unsaved contest results to " + file, failed);

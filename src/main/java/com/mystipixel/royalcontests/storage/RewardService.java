@@ -85,28 +85,29 @@ public final class RewardService {
         }
         // a copy on disk first, dropped once the database has the results: a crash or an outage in between
         // loses nothing. Only then is the running contest forgotten.
-        java.util.concurrent.atomic.AtomicReference<File> copy = new java.util.concurrent.atomic.AtomicReference<>();
         if (shuttingDown) {
-            copy.set(unsaved.write(rows));   // now: the queue may not get to it before the server is gone
-            running.clear();
+            save(placings, rows, ladder, running, unsaved.write(rows), true);
         } else {
-            database.onWorker(() -> {
-                copy.set(unsaved.write(rows));
-                if (copy.get() != null) {
-                    running.clearNow();
-                }
-            });
+            running.onFiles(() -> unsaved.write(rows))
+                    .thenAccept(copy -> save(placings, rows, ladder, running, copy, false));
+        }
+    }
+
+    private void save(List<Placing> placings, List<Database.Placing> rows, List<Bracket> ladder,
+                      RunningContest running, File copy, boolean shuttingDown) {
+        if (copy != null) {
+            running.clear();
         }
         // the server won't wait for retries while it stops
         database.record(rows, id -> BracketTable.rank(ladder, id), false, !shuttingDown).whenComplete((recorded, error) -> {
             if (error != null) {
-                keepUnsaved(rows, copy.get());
+                keepUnsaved(rows, copy);
                 return;
             }
-            if (copy.get() == null) {
-                running.clearNow();
-            } else if (!copy.get().delete()) {
-                plugin.getLogger().warning("Could not delete " + copy.get().getPath() + ", whose results are saved;"
+            if (copy == null) {
+                running.clear();
+            } else if (!copy.delete()) {
+                plugin.getLogger().warning("Could not delete " + copy.getPath() + ", whose results are saved;"
                         + " delete it by hand.");
             }
             onMain(() -> {

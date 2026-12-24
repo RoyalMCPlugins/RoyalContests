@@ -160,11 +160,12 @@ class DatabaseTest {
                 List.of("garden_*"), 2);
         RunningContest.Saved saved = new RunningContest.Saved(event, List.of("wheat"), List.of("garden_*"), 1_000L,
                 Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true)));
-        RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run);
+        RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"));
         assertEquals(null, running.load());
         running.save(saved);
         running.save(saved);
-        assertEquals(saved, new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run).load());
+        running.onFiles(() -> null).join();
+        assertEquals(saved, new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest")).load());
 
         Rules rules = new Rules(Settings.Scoring.BLOCKS, "", 0, 0, false, false, true, 1, List.of(), List.of(), Map.of());
         Contest contest = Contest.restore(saved, rules);
@@ -173,6 +174,7 @@ class DatabaseTest {
         assertEquals(saved, contest.save());
 
         running.clear();
+        running.close();
         assertEquals(null, running.load());
         assertEquals(0, dir.toFile().listFiles((d, name) -> name.startsWith("running-contest")).length);
     }
