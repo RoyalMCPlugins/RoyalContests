@@ -4,7 +4,8 @@
 # disappears when the placeholder is empty.
 
 filler: black_stained_glass_pane
-# Clock times in menus (Java DateTimeFormatter pattern), server time zone.
+# Clock times in menus (Java DateTimeFormatter pattern), in schedule.timezone from
+# config.yml, or the server's time zone when that is empty.
 time-format: "HH:mm"
 # Shown in place of a menu item whose section is missing from this file.
 missing-item:

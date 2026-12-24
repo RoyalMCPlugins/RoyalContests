@@ -47,7 +47,7 @@ public final class Menus {
     public Menus(Plugin plugin, Settings settings, Lang lang, ContestService contests, CropRegistry crops,
                  BracketTable brackets, RewardService rewards, StatsCache cache) {
         this.plugin = plugin;
-        this.file = new YamlFile(plugin, "menus.yml", true);
+        this.file = YamlFile.text(plugin, "menus.yml");
         this.settings = settings;
         this.lang = lang;
         this.contests = contests;
@@ -59,6 +59,10 @@ public final class Menus {
 
     public void reload() {
         file.reload();
+    }
+
+    public YamlFile file() {
+        return file;
     }
 
     private ConfigurationSection section(String path) {
@@ -82,10 +86,11 @@ public final class Menus {
 
     private String when(long millis) {
         String pattern = file.yaml().getString("time-format", "HH:mm");
+        ZoneId zone = settings.displayZone();
         try {
-            return DateTimeFormatter.ofPattern(pattern).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis));
+            return DateTimeFormatter.ofPattern(pattern).withZone(zone).format(Instant.ofEpochMilli(millis));
         } catch (IllegalArgumentException badPattern) {
-            return DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis));
+            return DateTimeFormatter.ofPattern("HH:mm").withZone(zone).format(Instant.ofEpochMilli(millis));
         }
     }
 
@@ -154,6 +159,18 @@ public final class Menus {
                 () -> showClaim(player, list)));
     }
 
+    // after a claim: show what is left, unless the player closed the menu or a reward opened another one
+    private void refreshClaim(Player player, Menu claimed) {
+        if (!claimed.isOpenFor(player)) {
+            return;
+        }
+        rewards.database().pending(player.getUniqueId()).thenAccept(list -> Bukkit.getScheduler().runTask(plugin, () -> {
+            if (claimed.isOpenFor(player)) {
+                showClaim(player, list);
+            }
+        }));
+    }
+
     private void showClaim(Player player, List<PendingReward> list) {
         if (!player.isOnline()) {
             return;
@@ -168,7 +185,7 @@ public final class Menus {
                     "%crop%", crop == null ? reward.crop() : crop.displayName(),
                     "%score%", String.valueOf(reward.score()), "%position%", String.valueOf(reward.position()),
                     "%participants%", String.valueOf(reward.total()), "%date%", when(reward.timestamp())),
-                    who -> rewards.claim(who, reward, ok -> openClaim(who)));
+                    who -> rewards.claim(who, reward, ok -> refreshClaim(who, menu)));
         }
         if (list.isEmpty()) {
             menu.set(slot("claim.empty", 22), Items.build(section("claim.empty"), Material.GRAY_DYE), null);
@@ -177,7 +194,7 @@ public final class Menus {
                     Material.EMERALD_BLOCK, "%count%", String.valueOf(list.size())),
                     who -> rewards.claimAll(who, count -> {
                         lang.send(who, "claimed-all", "%count%", String.valueOf(count));
-                        openClaim(who);
+                        refreshClaim(who, menu);
                     }));
         }
         menu.set(slot("claim.back", menu.size() - 5), Items.build(section("claim.back"), Material.ARROW), this::openMain);

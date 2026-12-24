@@ -28,24 +28,33 @@ CI builds every push (`.github/workflows/build.yml`).
 | `messages.yml` | every player-facing line |
 | `menus.yml` | every menu item, title and slot |
 
-`/royalcontests reload` re-reads them all. A contest already running keeps the rules it started with.
+`/royalcontests reload` re-reads them all, and lists settings that don't do what they say (a typo in
+`schedule.mode`, a requirement without a number). A contest already running keeps the rules, crops and
+brackets it started with. A file with a YAML error is not reloaded; its last good copy stays in use.
+
+At startup a YAML error in `config.yml`, `crops.yml`, `events.yml` or `brackets.yml` stops the plugin,
+so it never opens the wrong database or pays default rewards. The console names the file and line. The
+two text files fall back to the shipped text instead.
 
 ## How it works
 
 **Schedule.** `interval` runs contests on the clock (every `schedule.interval`, shifted by `offset`).
 Each slot's event and crops are fixed by the slot number, so the calendar is exact and restarts change
-nothing. `break` waits `schedule.break` after each contest instead. `manual` only runs contests when
-an admin starts one.
+nothing. A slot can start up to a minute late (after a restart, or when the contest before it ends just
+as it is due); one missed by more, such as during a longer contest, is skipped and left out of the
+calendar. `break` waits `schedule.break` after each contest instead. `manual` only runs contests when
+an admin starts one. Menus show times in `schedule.timezone` when it is set.
 
 **What counts.** A block counts only if a contest is running in a contest world, the block is one of
 that contest's crops, it is fully grown (for crops with an age), no player placed it (for crops
 marked `natural-only`), the player isn't in creative, and it isn't inside a RoyalRegen zone (set
 `scoring.count-regen-zones: true` to count those). Sugar cane and cactus count the whole
-column that falls. Placed blocks are tracked per chunk and follow pistons.
+column that falls, without the blocks a player placed. Placed blocks are tracked per chunk and follow pistons.
 
 **Scoring modes.** `blocks`: points per block. `drops`: crop items actually dropped, so Fortune
 counts. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
-while the contest runs. A reading adds only what it rose above the highest one so far, and a
+while the contest runs. A gain counts only within about two seconds of a break that counts itself, so
+farming elsewhere adds nothing. A reading adds only what it rose above the highest one so far, and a
 RoyalSkyblock profile switch starts a new baseline, so switching to a richer profile adds nothing and
 switching to a poorer one takes nothing away. `scoring.max-placeholder-gain` can also leave out any single jump that
 is too big to be farming.
@@ -55,9 +64,9 @@ Hypixel. Without it, you compete in every crop you farm, each ranked separately.
 
 **Brackets.** Each crop is ranked among players who reached `contest.minimum-score`. Tied scores
 share a place. You get the first bracket in `brackets.yml` you reach, by `top-percent` or
-`top-positions`.
+`top-positions`. "#3/20" is always out of the ranked players.
 
-**Rewards.** A reward is saved with its commands already filled in. Claiming is atomic in the
+**Rewards.** A reward is saved with its commands already filled in, all but the player's name. Claiming is atomic in the
 database, so a reward pays out once however fast someone clicks. `rewards.auto-claim` gives rewards
 straight away to players who are online when the contest ends.
 
@@ -71,6 +80,9 @@ reward and running its commands, the reward is listed in the console at the next
 If the database refuses a finished contest's results (it is down, say), they are tried again three
 times, then kept in `plugins/RoyalContests/unsaved-results/` and saved at the next start. Nobody's
 results or rewards are thrown away.
+
+**Crashes.** The running contest is saved to `running-contest.yml` every 30 seconds. After a crash it
+carries on with those scores, or is paid out (or dropped, per `contest.on-shutdown`) if its time is over.
 
 ## Commands and permissions
 

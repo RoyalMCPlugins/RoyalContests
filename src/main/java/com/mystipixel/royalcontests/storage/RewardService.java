@@ -11,7 +11,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
-import com.mystipixel.royalcontests.hook.SkyblockSave;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -26,8 +26,8 @@ import java.util.function.Consumer;
 /**
  * Results, stats and rewards for a finished contest.
  *
- * <p>A reward is saved with its placeholders already filled in, so editing {@code brackets.yml} later
- * never changes a reward someone has already earned.
+ * <p>A reward is saved with its placeholders already filled in, all but the player's name, so editing
+ * {@code brackets.yml} later never changes a reward someone has already earned.
  */
 public final class RewardService {
 
@@ -46,6 +46,7 @@ public final class RewardService {
     // of those, the ones the database gave to this server; written on the database worker
     private final Set<Integer> taken = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final UnsavedResults unsaved;
+    private final Set<String> keptUnsaved = new HashSet<>();
     private final SkyblockSave skyblock;
 
     public RewardService(Plugin plugin, Database database, Settings settings, Lang lang,
@@ -68,35 +69,46 @@ public final class RewardService {
      * Record a finished contest: each result row, the players' stats, and a reward for everyone who
      * reached a bracket, in one database task.
      *
+     * @param ladder       the brackets the contest ran with, best first
+     * @param running      the saved state of the contest, cleared once its results are safe
      * @param shuttingDown true when the contest is ending because the server is stopping; rewards are
      *                     then always left to claim, never auto-claimed into a player who is leaving
      */
-    public void record(List<Placing> placings, boolean shuttingDown) {
+    public void record(List<Placing> placings, List<Bracket> ladder, RunningContest running, boolean shuttingDown) {
         if (placings.isEmpty()) {
+            running.clear();
             return;
         }
         List<Database.Placing> rows = new ArrayList<>(placings.size());
         for (Placing placing : placings) {
             rows.add(new Database.Placing(placing.result(), reward(placing)));
         }
+        // a copy on disk first, dropped once the database has the results: a crash or an outage in between
+        // loses nothing. Only then is the running contest forgotten.
         if (shuttingDown) {
-            // the server won't wait for retries: keep a copy first, and drop it once the database has it
-            File copy = unsaved.write(rows);
-            database.record(rows, brackets::rank, false, false).whenComplete((recorded, error) -> {
-                if (error == null && copy != null) {
-                    copy.delete();
-                } else if (error != null) {
-                    plugin.getLogger().severe("Contest " + rows.get(0).result().contestId() + " could not be saved"
-                            + " while the server stopped. " + (copy != null ? "Its results are kept in "
-                            + copy.getPath() + " and will be saved at the next start." : "Results: " + describe(rows)));
-                }
-            });
-            return;
+            save(placings, rows, ladder, running, unsaved.write(rows), true);
+        } else {
+            running.onFiles(() -> unsaved.write(rows))
+                    .thenAccept(copy -> save(placings, rows, ladder, running, copy, false));
         }
-        database.record(rows, brackets::rank).whenComplete((recorded, error) -> {
+    }
+
+    private void save(List<Placing> placings, List<Database.Placing> rows, List<Bracket> ladder,
+                      RunningContest running, File copy, boolean shuttingDown) {
+        if (copy != null) {
+            running.clear();
+        }
+        // the server won't wait for retries while it stops
+        database.record(rows, id -> BracketTable.rank(ladder, id), false, !shuttingDown).whenComplete((recorded, error) -> {
             if (error != null) {
-                keepUnsaved(rows);
+                keepUnsaved(rows, copy);
                 return;
+            }
+            if (copy == null) {
+                running.clear();
+            } else if (!copy.delete()) {
+                plugin.getLogger().warning("Could not delete " + copy.getPath() + ", whose results are saved;"
+                        + " delete it by hand.");
             }
             onMain(() -> {
                 for (int i = 0; i < rows.size(); i++) {
@@ -106,9 +118,8 @@ public final class RewardService {
         });
     }
 
-    // every try failed: write the placings to a file, saved again at the next start, and tell the players
-    private void keepUnsaved(List<Database.Placing> rows) {
-        File file = unsaved.write(rows);
+    // every try failed: the placings wait in their file for the next start; tell the players
+    private void keepUnsaved(List<Database.Placing> rows, File file) {
         String contestId = rows.get(0).result().contestId();
         if (file != null) {
             plugin.getLogger().severe("Contest " + contestId + " could not be saved to the database. Its "
@@ -127,6 +138,11 @@ public final class RewardService {
                 }
             }
         });
+    }
+
+    /** Whether this contest's results were waiting in {@code unsaved-results/} at startup. */
+    public boolean keptUnsaved(String contestId) {
+        return keptUnsaved.contains(contestId);
     }
 
     private static String describe(List<Database.Placing> rows) {
@@ -149,6 +165,7 @@ public final class RewardService {
             if (saved.placings().isEmpty()) {
                 continue;
             }
+            keptUnsaved.add(saved.placings().get(0).result().contestId());
             database.record(saved.placings(), brackets::rank, true, true).whenComplete((recorded, error) -> {
                 if (error != null) {
                     plugin.getLogger().severe("Unsaved contest results in " + saved.file().getPath()
@@ -239,7 +256,8 @@ public final class RewardService {
     }
 
     private static List<String> actions(Bracket bracket, Result result, String cropName) {
-        String[] placeholders = {"%player%", result.playerName(), "%uuid%", result.player().toString(),
+        // %player% stays as it is until the claim: the player may have a new name by then
+        String[] placeholders = {"%uuid%", result.player().toString(),
                 "%crop%", result.crop(), "%crop_name%", cropName, "%score%", String.valueOf(result.score()),
                 "%position%", String.valueOf(result.position()), "%participants%", String.valueOf(result.total()),
                 "%bracket%", bracket.id()};
@@ -357,7 +375,7 @@ public final class RewardService {
             plugin.getLogger().log(java.util.logging.Level.WARNING, "Could not save " + player.getName()
                     + " after a reward claim", failed);
         }
-        skyblock.save(player.getUniqueId());
+        skyblock.saveNow(player.getUniqueId());
     }
 
     public void claimAll(Player player, Consumer<Integer> done) {

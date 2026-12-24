@@ -1,12 +1,15 @@
 package com.mystipixel.royalcontests.config;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcontests.hook.Papi;
+import net.kyori.adventure.bossbar.BossBar;
 import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,22 +35,31 @@ public final class Settings extends YamlFile {
 
     public enum Display { BOSS_BAR, ACTION_BAR, NONE }
 
-    // parsed on first use after each reload; not initialised here, since the super constructor calls reload()
+    // parsed on first use after each reload
     private List<Requirement> requirements;
 
-    public Settings(Plugin plugin) {
+    private final Plugin owner;
+    private String warnedZone;
+
+    /** @throws BadYamlException when config.yml does not parse: the shipped one could mean another database */
+    public Settings(Plugin plugin) throws BadYamlException {
         super(plugin, "config.yml", true);
         this.owner = plugin;
     }
 
     @Override
-    public void reload() {
-        super.reload();
+    public boolean reload() {
         requirements = null;
+        return super.reload();
     }
 
     public ScheduleMode scheduleMode() {
         return parse(ScheduleMode.class, "schedule.mode", ScheduleMode.INTERVAL);
+    }
+
+    /** All that decides when contests start, to tell whether a reload changed it. */
+    public String scheduleKey() {
+        return scheduleMode() + " " + intervalMillis() + " " + offsetMillis() + " " + scheduleZone() + " " + breakMillis();
     }
 
     /** Contests start every this long, on the clock (interval mode). */
@@ -60,14 +72,10 @@ public final class Settings extends YamlFile {
         return duration("schedule.offset", 0L);
     }
 
-    /** The wait after a contest ends before the next one's countdown (break mode). */
     /**
      * The zone interval slots are counted in, from {@code schedule.timezone}. Unset or invalid is UTC, which
      * is how schedules worked before the setting existed.
      */
-    private final Plugin owner;
-    private String warnedZone;
-
     public java.time.ZoneId scheduleZone() {
         String raw = yaml().getString("schedule.timezone", "");
         if (raw == null || raw.isBlank()) {
@@ -85,6 +93,13 @@ public final class Settings extends YamlFile {
         }
     }
 
+    /** The zone clock times are shown in: {@code schedule.timezone}, or the server's when that is not set. */
+    public java.time.ZoneId displayZone() {
+        String raw = yaml().getString("schedule.timezone", "");
+        return raw == null || raw.isBlank() ? java.time.ZoneId.systemDefault() : scheduleZone();
+    }
+
+    /** The wait after a contest ends before the next one's countdown (break mode). */
     public long breakMillis() {
         return Math.max(0L, duration("schedule.break", 2_400_000L));
     }
@@ -137,12 +152,12 @@ public final class Settings extends YamlFile {
         return yaml().getBoolean("contest.disable-bone-meal", false);
     }
 
-    /** How many of each crop's leaders are announced when a contest ends. */
     /** Contest announcements and sounds only reach players standing in one of the contest's worlds. */
     public boolean announceOnlyInContestWorlds() {
         return yaml().getBoolean("contest.announce-only-in-contest-worlds", false);
     }
 
+    /** How many of each crop's leaders are announced when a contest ends. */
     public int broadcastTop() {
         return Math.max(0, yaml().getInt("contest.broadcast-top", 3));
     }
@@ -183,20 +198,100 @@ public final class Settings extends YamlFile {
         List<Requirement> out = new ArrayList<>();
         for (Map<?, ?> raw : yaml().getMapList("requirements")) {
             Object placeholder = raw.get("placeholder");
-            Object min = raw.get("min");
-            if (placeholder == null || !(min instanceof Number number)) {
+            double min = minimum(raw.get("min"));
+            if (placeholder == null || Double.isNaN(min)) {
                 continue;
             }
             Object message = raw.get("message");
-            out.add(new Requirement(placeholder.toString(), number.doubleValue(),
+            out.add(new Requirement(placeholder.toString(), min,
                     message == null ? "" : message.toString()));
         }
         return List.copyOf(out);
     }
 
-    /** The first requirement a player does not meet, or null. */
-    public Requirement unmet(Player player) {
-        for (Requirement requirement : requirements()) {
+    // a number, also when it is quoted; NaN for anything else
+    private static double minimum(Object raw) {
+        if (raw instanceof Number number) {
+            return number.doubleValue();
+        }
+        return raw == null ? Double.NaN : Papi.parseNumber(raw.toString());
+    }
+
+    /**
+     * Settings that don't do what they say, one line each, for the console and the reload command. A typo
+     * in a value leaves the default in place, which is easy to miss.
+     */
+    public List<String> problems() {
+        return problems(yaml(), Papi.available());
+    }
+
+    static List<String> problems(ConfigurationSection yaml, boolean papi) {
+        List<String> out = new ArrayList<>();
+        checkChoice(out, yaml, ScheduleMode.class, "schedule.mode");
+        checkChoice(out, yaml, Selection.class, "schedule.selection");
+        checkChoice(out, yaml, Scoring.class, "scoring.mode");
+        checkChoice(out, yaml, Display.class, "display.type");
+        checkChoice(out, "display.boss-bar.color", yaml.getString("display.boss-bar.color"), BossBar.Color.NAMES.keys());
+        checkChoice(out, "display.boss-bar.overlay", yaml.getString("display.boss-bar.overlay"), BossBar.Overlay.NAMES.keys());
+        checkChoice(out, "contest.on-shutdown", yaml.getString("contest.on-shutdown", "end"), List.of("end", "cancel"));
+        for (String path : List.of("schedule.interval", "schedule.offset", "schedule.break",
+                "contest.default-duration", "contest.default-countdown")) {
+            checkDuration(out, path, yaml.getString(path));
+        }
+        for (String path : List.of("schedule.announce-before", "contest.countdown-announcements")) {
+            for (String raw : yaml.getStringList(path)) {
+                checkDuration(out, path, raw);
+            }
+        }
+        int checked = 0;
+        int entry = 0;
+        for (Map<?, ?> raw : yaml.getMapList("requirements")) {
+            entry++;
+            if (raw.get("placeholder") == null) {
+                out.add("config.yml: requirements, entry " + entry + ": has no placeholder, so it is not checked");
+            } else if (Double.isNaN(minimum(raw.get("min")))) {
+                out.add("config.yml: requirements, entry " + entry + ": min '" + raw.get("min")
+                        + "' is not a number, so it is not checked");
+            } else {
+                checked++;
+            }
+        }
+        if (!papi) {
+            if ("placeholder".equalsIgnoreCase(yaml.getString("scoring.mode", "").trim())) {
+                out.add("config.yml: scoring.mode placeholder needs PlaceholderAPI, which is not running; scoring by blocks");
+            }
+            if (checked > 0) {
+                out.add("config.yml: requirements need PlaceholderAPI, which is not running; nobody can join a contest");
+            }
+        }
+        return out;
+    }
+
+    private static void checkDuration(List<String> out, String path, String raw) {
+        if (raw != null && !raw.isBlank() && Durations.parseMillis(raw, -1L) < 0) {
+            out.add("config.yml: " + path + ": '" + raw + "' is not a duration such as 20m or 1h30m");
+        }
+    }
+
+    private static <E extends Enum<E>> void checkChoice(List<String> out, ConfigurationSection yaml, Class<E> type, String path) {
+        List<String> names = new ArrayList<>();
+        for (E value : type.getEnumConstants()) {
+            names.add(value.name().toLowerCase(Locale.ROOT).replace('_', '-'));
+        }
+        String raw = yaml.getString(path);
+        checkChoice(out, path, raw == null ? null : raw.replace('_', '-'), names);
+    }
+
+    private static void checkChoice(List<String> out, String path, String raw, Collection<String> choices) {
+        if (raw != null && !choices.contains(raw.trim().toLowerCase(Locale.ROOT))) {
+            out.add("config.yml: " + path + ": '" + raw + "' is not one of " + String.join(", ", choices)
+                    + "; the default is in use");
+        }
+    }
+
+    /** The first of these requirements a player does not meet, or null. */
+    public static Requirement unmet(Player player, List<Requirement> requirements) {
+        for (Requirement requirement : requirements) {
             double value = Papi.number(player, requirement.placeholder());
             if (Double.isNaN(value) || value < requirement.min()) {
                 return requirement;

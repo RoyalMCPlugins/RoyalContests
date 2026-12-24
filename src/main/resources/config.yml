@@ -1,7 +1,8 @@
 # RoyalContests config.yml
 # Other files: crops.yml (what counts), events.yml (what runs), brackets.yml (rewards),
 # messages.yml and menus.yml.
-# Reload with /royalcontests reload. A contest already running keeps its settings.
+# Reload with /royalcontests reload. A contest already running keeps its rules and
+# brackets. If this file has a YAML error at startup, the plugin does not start.
 # Durations: 20m, 1h30m, 45s.
 
 schedule:
@@ -9,13 +10,16 @@ schedule:
   # break:    the next one counts down `break` after the last one ended
   # manual:   only /royalcontests start
   mode: interval
+  # A contest due while another one still runs is skipped. One that ends as the next is
+  # due is fine: contests then run back to back.
   interval: 1h
   # Shift from the top of the hour: 15m starts contests at :15.
   offset: 0m
   break: 40m
   # Time zone for interval mode, such as "America/Chicago". Matters for intervals of a
   # day or more: with interval 1d and offset 18h, contests start at 18:00 local time
-  # all year. Empty means UTC.
+  # all year, and menus show times in this zone. Empty means UTC for the schedule and
+  # the server's own zone in menus.
   timezone: ""
   # sequential: events.yml rotation in order. random: weighted by each event's `weight`.
   selection: sequential
@@ -39,6 +43,8 @@ contest:
   # Score needed to be ranked and earn a bracket.
   minimum-score: 100
   # A restart mid-contest: "end" pays it out as it stands, "cancel" drops it.
+  # After a crash the contest carries on with the scores saved up to 30 seconds before,
+  # or, if its time is over by then, this setting decides.
   on-shutdown: end
   # Block bone meal in contest worlds while a contest runs.
   disable-bone-meal: false
@@ -49,7 +55,8 @@ contest:
   announce-only-in-contest-worlds: false
 
 # Every mode only counts fully grown crops, never player-placed blocks, only in
-# contest worlds, only for the contest's crops.
+# contest worlds, only for the contest's crops. In placeholder mode a gain counts only
+# within about two seconds of a break that passes all of that.
 scoring:
   # blocks:      `points` per block broken (crops.yml).
   # drops:       crop items that actually drop, so Fortune counts. Plugins that pocket
@@ -74,6 +81,7 @@ scoring:
   count-regen-zones: false
 
 # Who may compete: PlaceholderAPI checks, all of which must pass when a player first scores.
+# The first number in the placeholder's text is used: "Level 12" is 12, "1.2k" is 1200.
 #   - placeholder: "%ecoskills_farming%"
 #     min: 10
 #     message: "&cYou need &6Farming 10 &cto compete in contests!"
@@ -118,4 +126,6 @@ storage:
     username: root
     password: ""
     pool-size: 4
+    # Seconds to wait for a row another server holds.
+    lock-wait-seconds: 10
     properties: "useSSL=false&allowPublicKeyRetrieval=true"

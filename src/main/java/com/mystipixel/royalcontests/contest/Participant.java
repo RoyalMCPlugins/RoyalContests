@@ -13,6 +13,8 @@ public final class Participant {
     private long score;
     // the highest placeholder reading so far, or Long.MIN_VALUE when the next one is a new baseline
     private long highest = Long.MIN_VALUE;
+    // when a break of theirs last passed every check, for placeholder scoring
+    private long lastHarvest;
     private long secondStamp;
     private int breaksThisSecond;
 
@@ -57,6 +59,25 @@ public final class Participant {
      */
     public void rebaseline() {
         highest = Long.MIN_VALUE;
+    }
+
+    /** A break of theirs counted just now. */
+    public void harvested(long now) {
+        lastHarvest = now;
+    }
+
+    /**
+     * Whether a placeholder gain read now can come from breaks that count: one did within the last
+     * {@code window} ms. Anything the collection gained otherwise came from another world, a RoyalRegen
+     * zone or placed blocks.
+     */
+    public boolean harvesting(long now, long window) {
+        return now - lastHarvest <= window;
+    }
+
+    /** A reading that adds nothing: the highest value moves up, the score stays. */
+    public void skipTo(long value) {
+        highest = Math.max(highest, value);
     }
 
     /**

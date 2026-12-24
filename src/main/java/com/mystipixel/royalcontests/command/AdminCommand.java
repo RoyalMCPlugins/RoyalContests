@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.command;
 
+import com.mystipixel.royalcontests.RoyalContests;
 import com.mystipixel.royalcontests.config.Durations;
 import com.mystipixel.royalcontests.config.Lang;
 import com.mystipixel.royalcontests.contest.Contest;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 /**
  * {@code /royalcontests} (also {@code /jacobscontest}, {@code /jc}): running contests by hand.
@@ -44,10 +46,10 @@ public final class AdminCommand implements TabExecutor {
     private final CropRegistry crops;
     private final Database database;
     private final Plugin plugin;
-    private final Runnable reload;
+    private final Supplier<RoyalContests.Reloaded> reload;
 
     public AdminCommand(Lang lang, ContestService contests, EventRegistry events, CropRegistry crops,
-                        Database database, Plugin plugin, Runnable reload) {
+                        Database database, Plugin plugin, Supplier<RoyalContests.Reloaded> reload) {
         this.lang = lang;
         this.plugin = plugin;
         this.database = database;
@@ -68,12 +70,14 @@ public final class AdminCommand implements TabExecutor {
             case "calendar" -> calendar(sender);
             case "rewards" -> rewards(sender, args);
             case "reload" -> {
-                reload.run();
-                java.util.List<String> broken = com.mystipixel.royalcontests.config.YamlFile.broken();
-                if (broken.isEmpty()) {
+                RoyalContests.Reloaded done = reload.get();
+                if (done.broken().isEmpty()) {
                     lang.send(sender, "admin-reloaded");
                 } else {
-                    lang.send(sender, "admin-reload-failed", "%files%", String.join(", ", broken));
+                    lang.send(sender, "admin-reload-failed", "%files%", String.join("; ", done.broken()));
+                }
+                for (String problem : done.problems()) {
+                    lang.sendPlain(sender, "admin-config-problem", "%problem%", problem);
                 }
             }
             default -> lang.sendPlain(sender, "admin-help");

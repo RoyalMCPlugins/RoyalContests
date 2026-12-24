@@ -30,15 +30,15 @@ class RegenZoneScoringTest {
         Settings settings = settings(null);
         assertFalse(settings.countRegenZones());
         int[] lookups = {0};
-        HarvestListener listener = listener(settings, lookups, true);
-        assertTrue(listener.inUncountedRegenZone(BLOCK));
+        HarvestListener listener = listener(lookups, true);
+        assertTrue(listener.inUncountedRegenZone(settings.countRegenZones(), BLOCK));
         assertEquals(1, lookups[0]);
     }
 
     @Test
     void outsideAZoneStillCounts() {
         int[] lookups = {0};
-        assertFalse(listener(settings(null), lookups, false).inUncountedRegenZone(BLOCK));
+        assertFalse(listener(lookups, false).inUncountedRegenZone(false, BLOCK));
     }
 
     @Test
@@ -46,19 +46,18 @@ class RegenZoneScoringTest {
         Settings settings = settings("scoring:\n  count-regen-zones: true\n");
         assertTrue(settings.countRegenZones());
         int[] lookups = {0};
-        assertFalse(listener(settings, lookups, true).inUncountedRegenZone(BLOCK));
+        assertFalse(listener(lookups, true).inUncountedRegenZone(settings.countRegenZones(), BLOCK));
         assertEquals(0, lookups[0]);
     }
 
     @Test
     void withoutRoyalRegenNothingChanges() {
-        HarvestListener listener = new HarvestListener(settings(null), null, null, null,
-                RegenZonesTestAccess.none());
-        assertFalse(listener.inUncountedRegenZone(BLOCK));
+        HarvestListener listener = new HarvestListener(null, null, RegenZonesTestAccess.none());
+        assertFalse(listener.inUncountedRegenZone(false, BLOCK));
     }
 
-    private static HarvestListener listener(Settings settings, int[] lookups, boolean inZone) {
-        return new HarvestListener(settings, null, null, null, RegenZonesTestAccess.of(block -> {
+    private static HarvestListener listener(int[] lookups, boolean inZone) {
+        return new HarvestListener(null, null, RegenZonesTestAccess.of(block -> {
             lookups[0]++;
             return inZone;
         }));
@@ -79,6 +78,10 @@ class RegenZoneScoringTest {
                     case "getLogger" -> Logger.getAnonymousLogger();
                     default -> null;
                 });
-        return new Settings(plugin);
+        try {
+            return new Settings(plugin);
+        } catch (com.mystipixel.royalcommon.config.BadYamlException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

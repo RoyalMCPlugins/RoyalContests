@@ -1,11 +1,16 @@
 package com.mystipixel.royalcontests;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.util.Startup;
 import com.mystipixel.royalcontests.command.AdminCommand;
 import com.mystipixel.royalcontests.command.PlayerCommand;
+import com.mystipixel.royalcontests.config.Durations;
 import com.mystipixel.royalcontests.config.Lang;
 import com.mystipixel.royalcontests.config.Settings;
+import com.mystipixel.royalcontests.config.YamlFile;
 import com.mystipixel.royalcontests.contest.BracketTable;
 import com.mystipixel.royalcontests.contest.ContestDisplay;
+import com.mystipixel.royalcontests.contest.ContestEvent;
 import com.mystipixel.royalcontests.contest.ContestService;
 import com.mystipixel.royalcontests.contest.EventRegistry;
 import com.mystipixel.royalcontests.crop.CropRegistry;
@@ -18,6 +23,7 @@ import com.mystipixel.royalcontests.hook.RegenZones;
 import com.mystipixel.royalcontests.scoring.HarvestListener;
 import com.mystipixel.royalcontests.storage.Database;
 import com.mystipixel.royalcontests.storage.RewardService;
+import com.mystipixel.royalcontests.storage.RunningContest;
 import com.mystipixel.royalcontests.storage.StatsCache;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
@@ -27,6 +33,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.Level;
 
 /**
@@ -49,23 +58,28 @@ public final class RoyalContests extends JavaPlugin {
     private RegenZones regenZones;
     private Menus menus;
     private RewardService rewards;
+    private RunningContest running;
 
     @Override
     public void onEnable() {
         migrateFromJacobsContest();
 
-        this.settings = new Settings(this);
         this.lang = new Lang(this);
-        this.crops = new CropRegistry(this);
-        this.events = new EventRegistry(this, settings, crops);
-        this.brackets = new BracketTable(this);
-
+        try {
+            this.settings = new Settings(this);
+            this.crops = new CropRegistry(this);
+            this.events = new EventRegistry(this, settings, crops);
+            this.brackets = new BracketTable(this);
+        } catch (BadYamlException broken) {
+            // the shipped files would mean another database, another schedule or other rewards
+            Startup.fail(this, "Could not read the configuration", broken);
+            return;
+        }
         this.database = new Database(this);
         try {
             database.open(settings.storage());
-        } catch (Exception failed) {
-            getLogger().log(Level.SEVERE, "Could not open the database; RoyalContests is disabled.", failed);
-            getServer().getPluginManager().disablePlugin(this);
+        } catch (SQLException failed) {
+            Startup.fail(this, "Could not open the database", failed);
             return;
         }
 
@@ -74,15 +88,17 @@ public final class RoyalContests extends JavaPlugin {
         rewards.reportStuck();
         rewards.retryUnsaved();
         ContestDisplay display = new ContestDisplay(settings, lang);
-        this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards, display);
-        PlacedBlocks placed = new PlacedBlocks(this, crops);
+        this.running = new RunningContest(getDataFolder(), getLogger());
+        this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards,
+                running, display);
+        PlacedBlocks placed = new PlacedBlocks(this, contests::tracksPlacement);
         this.regenZones = new RegenZones(getLogger());
         regenZones.hook(getServer().getPluginManager());
         if (regenZones.active()) {
             getLogger().info("Hooked RoyalRegen: harvests in its zones "
                     + (settings.countRegenZones() ? "count" : "don't count") + " (scoring.count-regen-zones).");
         }
-        this.harvests = new HarvestListener(settings, crops, placed, contests, regenZones);
+        this.harvests = new HarvestListener(placed, contests, regenZones);
         this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache);
 
         PluginManager plugins = getServer().getPluginManager();
@@ -108,6 +124,7 @@ public final class RoyalContests extends JavaPlugin {
         // a few seconds after startup, once late plugins have registered their commands
         getServer().getScheduler().runTaskLater(this, rewards::checkCommands, 100L);
         contests.start();
+        problems().forEach(getLogger()::warning);
         getServer().getScheduler().runTaskTimer(this, harvests::clearStale, 20L, 20L);
         getLogger().info("Ready: " + crops.all().size() + " crops, " + events.all().size() + " events, "
                 + brackets.all().size() + " brackets; schedule " + settings.scheduleMode().name().toLowerCase()
@@ -124,9 +141,11 @@ public final class RoyalContests extends JavaPlugin {
 
     /**
      * Re-read every file. A contest already counting down or running keeps the event, crops and times it
-     * was announced with; the schedule, rewards and messages pick up the new values straight away.
+     * was announced with, and its rules and brackets; everything else picks up the new values straight away.
+     *
+     * @return what went wrong
      */
-    public void reloadAll() {
+    public Reloaded reloadAll() {
         settings.reload();
         lang.reload();
         crops.reload();
@@ -135,7 +154,40 @@ public final class RoyalContests extends JavaPlugin {
         menus.reload();
         cache.restartRefresh();
         regenZones.hook(getServer().getPluginManager());
+        contests.reloaded();
         rewards.checkCommands();
+        List<String> broken = new ArrayList<>();
+        for (YamlFile file : List.of(settings, lang, crops.file(), events.file(), brackets.file(), menus.file())) {
+            if (file.problem() != null) {
+                broken.add(file.problem());
+            }
+        }
+        List<String> problems = problems();
+        problems.forEach(getLogger()::warning);
+        return new Reloaded(broken, problems);
+    }
+
+    /**
+     * How a reload went.
+     *
+     * @param broken   files that could not be read, and why; each keeps its last good copy
+     * @param problems settings that were read but don't do what they say
+     */
+    public record Reloaded(List<String> broken, List<String> problems) {
+    }
+
+    private List<String> problems() {
+        List<String> out = settings.problems();
+        if (settings.scheduleMode() == Settings.ScheduleMode.INTERVAL) {
+            for (ContestEvent event : events.scheduled()) {
+                if (event.durationMillis() > settings.intervalMillis()) {
+                    out.add("events.yml: " + event.id() + " lasts " + Durations.format(event.durationMillis())
+                            + ", longer than schedule.interval (" + Durations.format(settings.intervalMillis())
+                            + "), so the contests due while it runs are skipped");
+                }
+            }
+        }
+        return out;
     }
 
     @Override
@@ -146,6 +198,9 @@ public final class RoyalContests extends JavaPlugin {
         }
         if (contests != null) {
             contests.shutdown();
+        }
+        if (running != null) {
+            running.close();
         }
         if (cache != null) {
             cache.stop();

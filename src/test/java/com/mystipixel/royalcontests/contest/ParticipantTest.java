@@ -68,4 +68,17 @@ class ParticipantTest {
         assertTrue(entry.reading(500_450, 1_000));
         assertEquals(450, entry.score());
     }
+
+    @Test
+    void aSkippedReadingAddsNothingNowOrLater() {
+        Participant entry = new Participant(java.util.UUID.randomUUID(), "Steve", "wheat");
+        entry.reading(100, 0);
+        entry.harvested(10_000);
+        assertEquals(true, entry.harvesting(11_500, 2_000));
+        assertEquals(false, entry.harvesting(12_001, 2_000));
+        entry.skipTo(900);
+        entry.skipTo(850);
+        entry.reading(905, 0);
+        assertEquals(5, entry.score());
+    }
 }

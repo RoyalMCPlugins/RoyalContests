@@ -159,7 +159,7 @@ public final class ContestExpansion extends PlaceholderExpansion {
             case "crop" -> crop == null ? entry.crop() : crop.displayName();
             case "score" -> String.valueOf(entry.score());
             case "position" -> placed == null ? "-" : String.valueOf(placed.position());
-            case "participants" -> String.valueOf(contest.entries(entry.crop()).size());
+            case "participants" -> String.valueOf(contests.rankedPlayers(entry.crop()));
             default -> placed == null || placed.bracket() == null ? lang.raw("bracket-none") : placed.bracket().displayName();
         };
     }

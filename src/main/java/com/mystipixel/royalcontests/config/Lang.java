@@ -15,7 +15,7 @@ import org.bukkit.plugin.Plugin;
 public final class Lang extends YamlFile {
 
     public Lang(Plugin plugin) {
-        super(plugin, "messages.yml", true);
+        super(plugin, "messages.yml");
     }
 
     /** A message with placeholders filled; the key itself if neither the file nor the jar has it. */

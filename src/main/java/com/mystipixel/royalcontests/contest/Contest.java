@@ -1,6 +1,7 @@
 package com.mystipixel.royalcontests.contest;
 
 import com.mystipixel.royalcontests.config.Settings;
+import com.mystipixel.royalcontests.storage.RunningContest;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -15,13 +16,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * A contest that is counting down or running: the event, the crops chosen for it, when it starts and
  * ends, and everyone's scores.
  *
- * <p>It is a snapshot: a reload that edits the event does not reach into a contest already under way.
+ * <p>It is a snapshot, its {@link Rules} included: a reload does not reach into a contest already under way.
  */
 public final class Contest {
 
     private final ContestEvent event;
     private final List<String> crops;
     private final List<String> worlds;
+    private final Rules rules;
     private final long startAt;
     private final long endAt;
     private final long slot;
@@ -32,10 +34,11 @@ public final class Contest {
     // world name -> counts; asked on every crop break and every second per online player
     private final Map<String, Boolean> countedWorlds = new ConcurrentHashMap<>();
 
-    public Contest(ContestEvent event, List<String> crops, List<String> worlds, long startAt, long slot) {
+    public Contest(ContestEvent event, List<String> crops, List<String> worlds, Rules rules, long startAt, long slot) {
         this.event = event;
         this.crops = List.copyOf(crops);
         this.worlds = List.copyOf(worlds);
+        this.rules = rules;
         this.startAt = startAt;
         this.endAt = startAt + event.durationMillis();
         this.slot = slot;
@@ -46,6 +49,37 @@ public final class Contest {
 
     public ContestEvent event() {
         return event;
+    }
+
+    public Rules rules() {
+        return rules;
+    }
+
+    /** This contest as a file can hold it. */
+    public RunningContest.Saved save() {
+        List<RunningContest.Entry> rows = new ArrayList<>();
+        for (Map<UUID, Participant> byPlayer : entries.values()) {
+            for (Participant entry : byPlayer.values()) {
+                rows.add(new RunningContest.Entry(entry.player(), entry.name(), entry.crop(), entry.score(),
+                        entry.crop().equals(locked.get(entry.player()))));
+            }
+        }
+        return new RunningContest.Saved(event, crops, worlds, startAt, slot, rows);
+    }
+
+    /** A contest a crash cut off, scores included. Placeholder scores go on from a new baseline. */
+    public static Contest restore(RunningContest.Saved saved, Rules rules) {
+        Contest contest = new Contest(saved.event(), saved.crops(), saved.worlds(), rules, saved.startAt(), saved.slot());
+        for (RunningContest.Entry row : saved.entries()) {
+            if (!contest.has(row.crop())) {
+                continue;
+            }
+            contest.join(row.player(), row.name(), row.crop()).setScore(row.score());
+            if (row.locked()) {
+                contest.lock(row.player(), row.crop());
+            }
+        }
+        return contest;
     }
 
     public List<String> crops() {
