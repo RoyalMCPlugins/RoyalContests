@@ -1,96 +1,86 @@
 package com.mystipixel.royalcontests.config;
 
-import org.bukkit.configuration.InvalidConfigurationException;
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.config.Yaml;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 
 /**
- * One editable YAML file in the plugin folder, backed by the copy in the jar.
+ * One editable YAML file in the plugin folder, on royal-common's {@link ConfigFile}.
  *
  * <p>Fixed-shape files (config, messages, menus) use the shipped copy as defaults, so a new setting never
  * reads blank. List files (crops, events, brackets) don't, or an entry the admin deleted would come back.
  *
- * <p>A file that fails to parse is never overwritten. On a reload the last good copy stays in use, so a
- * typo can't swap in the shipped rewards or events; at startup, with nothing loaded yet, the shipped copy
- * is used until it is fixed.
+ * <p>A file that fails to parse is never overwritten, and on a reload the last good copy stays in use. At
+ * startup a broken file stops the plugin, since the shipped one would mean another database, another
+ * schedule or other rewards. Only text files ({@link #text}) run on the shipped copy until they are fixed.
  */
 public class YamlFile {
 
     private final Plugin plugin;
-    private final String name;
-    private final boolean withDefaults;
-    private YamlConfiguration yaml = new YamlConfiguration();
-    // whether yaml came from the admin's own file, so a failed reload has something good to keep
-    private boolean fromFile;
-    // files whose last read failed, for the reload command to report
-    private static final java.util.Set<String> BROKEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final ConfigFile file;
+    // the shipped copy, while a broken text file has never been read; null otherwise
+    private YamlConfiguration shipped;
+    private String problem;
 
-    public YamlFile(Plugin plugin, String name, boolean withDefaults) {
+    /** @throws BadYamlException when the admin's file does not parse; the plugin must not start then */
+    public YamlFile(Plugin plugin, String name, boolean withDefaults) throws BadYamlException {
         this.plugin = plugin;
-        this.name = name;
-        this.withDefaults = withDefaults;
-        reload();
+        this.file = ConfigFile.of(plugin, name).defaultsFromJar(withDefaults).build();
+        file.load();
     }
 
-    public void reload() {
-        File file = new File(plugin.getDataFolder(), name);
-        if (!file.exists() && plugin.getResource(name) != null) {
-            plugin.saveResource(name, false);
-        }
-        YamlConfiguration loaded = new YamlConfiguration();
-        boolean own = file.exists();
+    /** For files of text only: a broken one is reported, and the shipped copy used until it is fixed. */
+    protected YamlFile(Plugin plugin, String name) {
+        this.plugin = plugin;
+        this.file = ConfigFile.of(plugin, name).build();
         try {
-            if (own) {
-                loaded.load(file);
-            } else {
-                loaded = bundled();
-            }
-            BROKEN.remove(name);
-        } catch (IOException | InvalidConfigurationException broken) {
-            BROKEN.add(name);
-            if (fromFile) {
-                plugin.getLogger().severe(name + " could not be read, so it was not reloaded and the last good "
-                        + "copy stays in use until it is fixed: " + broken.getMessage());
-                return;
-            }
-            plugin.getLogger().severe(name + " could not be read, so the shipped copy is in use until it is "
-                    + "fixed: " + broken.getMessage());
-            loaded = bundled();
-            own = false;
+            file.load();
+        } catch (BadYamlException broken) {
+            problem = broken.getMessage();
+            plugin.getLogger().severe(problem + ". The shipped copy is in use until it is fixed.");
+            shipped = bundled();
         }
-        this.fromFile = own;
-        if (withDefaults) {
-            loaded.setDefaults(bundled());
+    }
+
+    public static YamlFile text(Plugin plugin, String name) {
+        return new YamlFile(plugin, name);
+    }
+
+    /** Read the file again. False when it could not be read; the copy from before stays in use. */
+    public boolean reload() {
+        ConfigFile.Reload result = file.reload();
+        problem = result.problem();
+        if (result.ok()) {
+            shipped = null;
         }
-        this.yaml = loaded;
+        return result.ok();
+    }
+
+    /** What was wrong with the file the last time it was read, on one line, or null. */
+    public String problem() {
+        return problem;
     }
 
     public YamlConfiguration yaml() {
-        return yaml;
-    }
-
-    /** Names of the files whose last read failed, sorted. */
-    public static java.util.List<String> broken() {
-        return BROKEN.stream().sorted().toList();
+        return shipped != null ? shipped : file.yaml();
     }
 
     public String name() {
-        return name;
+        return file.name();
     }
 
     private YamlConfiguration bundled() {
-        try (InputStream in = plugin.getResource(name)) {
-            if (in == null) {
-                return new YamlConfiguration();
-            }
-            return YamlConfiguration.loadConfiguration(new InputStreamReader(in, StandardCharsets.UTF_8));
-        } catch (IOException unreadable) {
+        try (InputStream in = plugin.getResource(file.name())) {
+            return in == null ? new YamlConfiguration()
+                    : Yaml.parse(new InputStreamReader(in, StandardCharsets.UTF_8), file.name());
+        } catch (IOException | BadYamlException unreadable) {
             return new YamlConfiguration();
         }
     }

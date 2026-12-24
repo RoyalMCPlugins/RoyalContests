@@ -23,7 +23,7 @@ contest-ended: "&f%event% &fhas ended! Results:"
 contest-cancelled: "&f%event% &cwas cancelled."
 
 # Results
-# %crop% %participants%
+# %crop% %participants% (players who reached the minimum score)
 results-crop: "&6&l%crop% &7(%participants% players)"
 # %position% %player% %score% %bracket% %crop%
 results-line: "  &e#%position% &f%player% &7- &6%score% &8| %bracket%"
@@ -83,13 +83,14 @@ admin-rewards-error: "&cThe database didn't answer; see the console."
 admin-started: "&aStarting %event%&a."
 admin-already-running: "&cA contest is already counting down or running."
 admin-unknown-event: "&cNo event called '%event%' in events.yml."
-admin-stopped: "&aContest ended and paid out."
+admin-stopped: "&aContest ended. Results and rewards are being saved."
 admin-cancelled: "&aContest cancelled. No results were recorded."
 admin-nothing-running: "&cNo contest is counting down or running."
 admin-reloaded: "&aReloaded. A running contest keeps its settings until it ends."
-# %files%  (files with a YAML error; each keeps its last good copy, or the shipped copy if it was
-# already broken at startup. The console shows the line.)
-admin-reload-failed: "&cNot reloaded, could not be read: %files%. The console shows the line and which copy is in use. The rest reloaded."
+# %files%  (each file that could not be read, with the line; it keeps its last good copy)
+admin-reload-failed: "&cNot reloaded: %files%. The values from before stay in use until it is fixed. The rest reloaded."
+# %problem%  (a setting that was read but doesn't do what it says)
+admin-config-problem: "&e%problem%"
 admin-status-manual: "&7No contest scheduled (manual mode, or no events)."
 # %event% %crops% %time%
 admin-status-idle: "&fNext: %event% &fin &6%time% &7(%crops%&7)"

@@ -1,15 +1,14 @@
 package com.mystipixel.royalcontests.storage;
 
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
 import com.mystipixel.royalcontests.storage.Records.Result;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.Plugin;
 
-import java.io.File;
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -18,7 +17,6 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -60,7 +58,8 @@ public final class Database {
         thread.setDaemon(true);
         return thread;
     });
-    private HikariDataSource pool;
+    private com.mystipixel.royalcommon.storage.Database opened;
+    private DataSource pool;
     private boolean mysql;
 
     public Database(Plugin plugin) {
@@ -70,37 +69,23 @@ public final class Database {
 
     /** Connect and create the tables. Runs on the calling thread: the plugin cannot work without it. */
     public void open(ConfigurationSection config) throws SQLException {
-        String type = config == null ? "sqlite" : config.getString("type", "sqlite");
-        this.mysql = "mysql".equalsIgnoreCase(type) || "mariadb".equalsIgnoreCase(type);
-        HikariConfig hikari = new HikariConfig();
-        hikari.setPoolName("RoyalContests");
-        if (mysql) {
-            ConfigurationSection m = config.getConfigurationSection("mysql");
-            String host = m == null ? "localhost" : m.getString("host", "localhost");
-            int port = m == null ? 3306 : m.getInt("port", 3306);
-            String database = m == null ? "royalcontests" : m.getString("database", "royalcontests");
-            String properties = m == null ? "" : m.getString("properties", "useSSL=false&allowPublicKeyRetrieval=true");
-            hikari.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database
-                    + (properties == null || properties.isBlank() ? "" : "?" + properties));
-            hikari.setUsername(m == null ? "root" : m.getString("username", "root"));
-            hikari.setPassword(m == null ? "" : m.getString("password", ""));
-            hikari.setMaximumPoolSize(Math.max(2, m == null ? 4 : m.getInt("pool-size", 4)));
-        } else {
-            File file = new File(plugin.getDataFolder(), config == null ? "data.db" : config.getString("sqlite-file", "data.db"));
-            hikari.setJdbcUrl("jdbc:sqlite:" + file.getAbsolutePath());
-            hikari.setDriverClassName("org.sqlite.JDBC");
-            hikari.setMaximumPoolSize(1);
-            // driver properties reach every connection; FULL so a claimed reward stays claimed after a power loss
-            Properties sqlite = new Properties();
-            sqlite.setProperty("journal_mode", "WAL");
-            sqlite.setProperty("synchronous", "FULL");
-            sqlite.setProperty("busy_timeout", "5000");
-            hikari.setDataSourceProperties(sqlite);
+        DatabaseSettings storage = DatabaseSettings.from(config)
+                .poolName("RoyalContests")
+                .sqliteFile("data.db")
+                .mysqlDatabase("royalcontests")
+                .mysqlProperties("useSSL=false&allowPublicKeyRetrieval=true")
+                .mysqlPoolSize(4)
+                .mysqlMinPoolSize(2)
+                .build();
+        this.mysql = storage.isMysql();
+        this.opened = com.mystipixel.royalcommon.storage.Database.open(storage, plugin.getDataFolder(), logger);
+        this.pool = opened.dataSource();
+        try {
+            createTables();
+        } catch (SQLException failed) {
+            opened.close();
+            throw failed;
         }
-        hikari.setConnectionTimeout(10_000);
-        this.pool = new HikariDataSource(hikari);
-        createTables();
-        logger.info("Storage: " + (mysql ? "MySQL" : "SQLite") + ".");
     }
 
     private void createTables() throws SQLException {
@@ -196,8 +181,8 @@ public final class Database {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-        if (pool != null) {
-            pool.close();
+        if (opened != null) {
+            opened.close();
         }
     }
 
@@ -290,10 +275,12 @@ public final class Database {
         }
         Result first = placings.get(0).result();
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM contest_results WHERE contest_id = ? AND uuid = ? AND crop = ?")) {
+                "SELECT 1 FROM contest_results WHERE contest_id = ? AND uuid = ? AND crop = ? AND finished_at = ?")) {
             ps.setString(1, first.contestId());
             ps.setString(2, first.player().toString());
             ps.setString(3, first.crop());
+            // servers that share a database run contests with the same id
+            ps.setLong(4, first.finishedAt());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }

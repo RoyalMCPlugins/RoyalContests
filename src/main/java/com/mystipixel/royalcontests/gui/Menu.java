@@ -58,6 +58,11 @@ public final class Menu implements InventoryHolder {
         player.openInventory(inventory);
     }
 
+    /** Whether the player is looking at this menu now. */
+    public boolean isOpenFor(Player player) {
+        return player.isOnline() && player.getOpenInventory().getTopInventory().getHolder(false) == this;
+    }
+
     @Override
     public Inventory getInventory() {
         return inventory;

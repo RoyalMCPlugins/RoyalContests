@@ -1,5 +1,9 @@
 package com.mystipixel.royalcontests.storage;
 
+import com.mystipixel.royalcontests.config.Settings;
+import com.mystipixel.royalcontests.contest.Contest;
+import com.mystipixel.royalcontests.contest.ContestEvent;
+import com.mystipixel.royalcontests.contest.Rules;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
 import com.mystipixel.royalcontests.storage.Records.Result;
 import org.bukkit.plugin.Plugin;
@@ -12,6 +16,7 @@ import java.io.File;
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -137,5 +142,38 @@ class DatabaseTest {
 
         database.record(back, id -> 0, true, true).join();
         assertEquals(1, database.pending(player).join().size());
+    }
+
+    @Test
+    void theSameContestIdFromAnotherServerIsNotADuplicate() {
+        database.record(List.of(placing("summer@4", player, "gold")), id -> 0).join();
+        Result here = placing("summer@4", player, "gold").result();
+        Result there = new Result(here.contestId(), here.event(), here.crop(), here.player(), here.playerName(),
+                here.score(), here.position(), here.total(), here.bracket(), here.finishedAt() + 5);
+        database.record(List.of(new Database.Placing(there, null)), id -> 0, true, true).join();
+        assertEquals(2, database.stats(player).join().get(0).contests());
+    }
+
+    @Test
+    void theRunningContestRoundTrips() {
+        ContestEvent event = new ContestEvent("jacobs", "&eJacob", List.of("wheat", "carrot"), 1, 60_000, 5_000,
+                List.of("garden_*"), 2);
+        RunningContest.Saved saved = new RunningContest.Saved(event, List.of("wheat"), List.of("garden_*"), 1_000L,
+                Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true)));
+        RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run);
+        assertEquals(null, running.load());
+        running.save(saved);
+        running.save(saved);
+        assertEquals(saved, new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run).load());
+
+        Rules rules = new Rules(Settings.Scoring.BLOCKS, "", 0, 0, false, false, true, 1, List.of(), List.of(), Map.of());
+        Contest contest = Contest.restore(saved, rules);
+        assertEquals(321, contest.entry(player, "wheat").score());
+        assertEquals("wheat", contest.lockedCrop(player));
+        assertEquals(saved, contest.save());
+
+        running.clear();
+        assertEquals(null, running.load());
+        assertEquals(0, dir.toFile().listFiles((d, name) -> name.startsWith("running-contest")).length);
     }
 }

@@ -1,11 +1,11 @@
 package com.mystipixel.royalcontests.contest;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcontests.config.YamlFile;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -18,23 +18,30 @@ public final class BracketTable {
 
     private final YamlFile file;
     private final java.util.logging.Logger logger;
-    private final List<Bracket> brackets = new ArrayList<>();
+    // replaced whole on a reload, never changed: the database worker reads it too
+    private volatile List<Bracket> brackets = List.of();
 
-    public BracketTable(Plugin plugin) {
+    public BracketTable(Plugin plugin) throws BadYamlException {
         this.file = new YamlFile(plugin, "brackets.yml", false);
         this.logger = plugin.getLogger();
         load();
     }
 
+    /** Read the file again; when it can't be read, the last good copy stays in use. */
     public void reload() {
         file.reload();
         load();
     }
 
+    public YamlFile file() {
+        return file;
+    }
+
     private void load() {
-        brackets.clear();
+        List<Bracket> brackets = new ArrayList<>();
         ConfigurationSection root = file.yaml().getConfigurationSection("brackets");
         if (root == null) {
+            this.brackets = List.of();
             return;
         }
         for (String id : root.getKeys(false)) {
@@ -55,10 +62,11 @@ public final class BracketTable {
                     b.getStringList("commands"),
                     b.getStringList("messages")));
         }
+        this.brackets = List.copyOf(brackets);
     }
 
     public List<Bracket> all() {
-        return Collections.unmodifiableList(brackets);
+        return brackets;
     }
 
     public Bracket get(String id) {
@@ -72,6 +80,11 @@ public final class BracketTable {
 
     /** A bracket's place in the ladder, 0 being best; unknown ids rank below every real one. */
     public int rank(String id) {
+        return rank(brackets, id);
+    }
+
+    /** {@link #rank(String)} in a ladder of its own, such as a finished contest's. */
+    public static int rank(List<Bracket> brackets, String id) {
         for (int i = 0; i < brackets.size(); i++) {
             if (brackets.get(i).id().equalsIgnoreCase(id)) {
                 return i;

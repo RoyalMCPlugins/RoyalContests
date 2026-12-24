@@ -8,6 +8,7 @@ import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.hook.Papi;
 import com.mystipixel.royalcontests.storage.Records.Result;
 import com.mystipixel.royalcontests.storage.RewardService;
+import com.mystipixel.royalcontests.storage.RunningContest;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -51,6 +52,10 @@ public final class ContestService implements Listener {
     }
 
     private static final long NOTICE_COOLDOWN = 5_000L;
+    // placeholder scoring: a gain counts if a break of theirs did this recently (readings are a second apart)
+    private static final long HARVEST_WINDOW = 2_000L;
+    // how often the running contest is saved, so a crash costs at most this much of it
+    private static final long SAVE_EVERY = 30_000L;
 
     private record UnmetCheck(Settings.Requirement requirement, long at) {
     }
@@ -63,13 +68,18 @@ public final class ContestService implements Listener {
     private final BracketTable brackets;
     private final RewardService rewards;
     private final ContestDisplay display;
+    private final RunningContest running;
     private final File stateFile;
 
     private State state = State.IDLE;
     private Contest contest;
     private BukkitTask ticker;
-    // start time of the last interval slot that began; a slot number alone breaks when the interval changes
+    // start time of the last interval slot that ran, was cancelled or was skipped; a slot number alone
+    // breaks when the interval changes
     private long lastSlotStart = Long.MIN_VALUE;
+    // interval slots due before this never run
+    private long notBefore = Long.MIN_VALUE;
+    private long lastSave;
     private long breakAnchor;
     private long breakIndex;
     private final Set<String> announced = new HashSet<>();
@@ -79,9 +89,12 @@ public final class ContestService implements Listener {
     private final Set<String> warnedPlaceholders = new HashSet<>();
     // live placings, rebuilt every second while a contest runs
     private Map<Participant, Ranking.Placed<Participant>> live = new IdentityHashMap<>();
+    // crop id -> players in the ranking, the number every place is out of
+    private final Map<String, Integer> ranked = new HashMap<>();
 
     public ContestService(Plugin plugin, Settings settings, Lang lang, CropRegistry crops, EventRegistry events,
-                          BracketTable brackets, RewardService rewards, ContestDisplay display) {
+                          BracketTable brackets, RewardService rewards, RunningContest running,
+                          ContestDisplay display) {
         this.plugin = plugin;
         this.settings = settings;
         this.lang = lang;
@@ -89,30 +102,73 @@ public final class ContestService implements Listener {
         this.events = events;
         this.brackets = brackets;
         this.rewards = rewards;
+        this.running = running;
         this.display = display;
         this.stateFile = new File(plugin.getDataFolder(), "state.yml");
     }
 
     public void start() {
+        long now = System.currentTimeMillis();
         YamlConfiguration saved = YamlConfiguration.loadConfiguration(stateFile);
         this.breakIndex = saved.getLong("break-index", 0);
-        this.lastSlotStart = saved.getLong("last-slot-start", Long.MIN_VALUE);
-        if (lastSlotStart == Long.MIN_VALUE && saved.contains("last-slot")) {
-            // written before last-slot-start existed: trust it only if it still lands near now under the
-            // current schedule, since a changed interval makes the old number mean another time
+        this.lastSlotStart = saved.getLong("last-slot-run", Long.MIN_VALUE);
+        if (lastSlotStart == Long.MIN_VALUE) {
+            lastSlotStart = olderState(saved, now);
+        }
+        // a slot that came due while the server restarted may start late; on a first start, nothing does
+        this.notBefore = saved.getKeys(false).isEmpty() ? now : Long.MIN_VALUE;
+        this.breakAnchor = now;
+        resume(now);
+        this.ticker = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
+    }
+
+    // state.yml from before last-slot-run existed
+    private long olderState(YamlConfiguration saved, long now) {
+        long last = saved.getLong("last-slot-start", Long.MIN_VALUE);
+        if (last == Long.MIN_VALUE && saved.contains("last-slot")) {
+            // older still, a slot number: trust it only if it still lands near now under the current
+            // schedule, since a changed interval makes the old number mean another time
             long start = Schedule.startOf(saved.getLong("last-slot"), settings.intervalMillis(),
                     settings.offsetMillis(), settings.scheduleZone());
-            long now = System.currentTimeMillis();
             if (start <= now + settings.intervalMillis() && start >= now - 2 * settings.intervalMillis()) {
-                lastSlotStart = start;
+                last = start;
             }
         }
-        // a slot whose countdown a restart cut short hasn't started yet: let it run, with what is left
-        if (lastSlotStart != Long.MIN_VALUE && lastSlotStart > System.currentTimeMillis()) {
-            lastSlotStart = Long.MIN_VALUE;
+        // it was written at the countdown, so one still to come has not run
+        return last > now ? Long.MIN_VALUE : last;
+    }
+
+    // a contest a crash cut off: carry on if there is time left, else end it as a shutdown would have
+    private void resume(long now) {
+        RunningContest.Saved saved = running.load();
+        if (saved == null) {
+            return;
         }
-        this.breakAnchor = System.currentTimeMillis();
-        this.ticker = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
+        Contest cutOff = Contest.restore(saved, rules(saved.crops()));
+        if (rewards.keptUnsaved(cutOff.id())) {
+            running.clear();
+            return;
+        }
+        contest = cutOff;
+        state = State.RUNNING;
+        String name = com.mystipixel.royalcontests.config.Text.strip(cutOff.event().displayName());
+        if (cutOff.endAt() > now) {
+            lastSave = now;
+            plugin.getLogger().info("Resumed " + name + ", cut off when the server stopped, with "
+                    + cutOff.participantCount() + " entries.");
+            return;
+        }
+        boolean payOut = settings.endOnShutdown();
+        plugin.getLogger().info(name + " was cut off when the server stopped and its time is over; "
+                + (payOut ? "paying it out." : "dropping it (contest.on-shutdown: cancel)."));
+        finish(payOut, false);
+    }
+
+    /** Settings changed: a slot whose time has passed under the new schedule doesn't start now. */
+    public void reloaded() {
+        if (state == State.IDLE) {
+            notBefore = System.currentTimeMillis();
+        }
     }
 
     /** Stop for shutdown: a running contest is paid out or dropped per {@code contest.on-shutdown}. */
@@ -134,7 +190,7 @@ public final class ContestService implements Listener {
     private void saveState() {
         YamlConfiguration saved = new YamlConfiguration();
         saved.set("break-index", breakIndex);
-        saved.set("last-slot-start", lastSlotStart);
+        saved.set("last-slot-run", lastSlotStart);
         try {
             saved.save(stateFile);
         } catch (IOException e) {
@@ -195,8 +251,8 @@ public final class ContestService implements Listener {
     }
 
     private void tickRunning(long now) {
-        if (settings.scoring() == Settings.Scoring.PLACEHOLDER) {
-            pollPlaceholders();
+        if (contest.rules().scoring() == Settings.Scoring.PLACEHOLDER) {
+            pollPlaceholders(contest);
         }
         rankLive();
         long left = contest.endAt() - now;
@@ -204,73 +260,61 @@ public final class ContestService implements Listener {
             finish(true, false);
             return;
         }
+        if (now - lastSave >= SAVE_EVERY) {
+            lastSave = now;
+            running.save(contest.save());
+        }
         display.update(player -> runningLine(player, left),
                 (float) left / contest.event().durationMillis());
     }
 
-    /** The next contest the schedule will run, or null in manual mode or with no events. */
+    /**
+     * The next contest the schedule will run, or null in manual mode or with no events. While one is under
+     * way, the one after it.
+     */
     public Planned next(long now) {
         if (events.isEmpty()) {
             return null;
         }
+        long free = contest == null ? now : Math.max(now, contest.endAt());
+        boolean scheduled = contest != null && contest.slot() != Long.MIN_VALUE;
         return switch (settings.scheduleMode()) {
             case MANUAL -> null;
-            case INTERVAL -> {
-                long interval = settings.intervalMillis();
-                long offset = settings.offsetMillis();
-                java.time.ZoneId zone = settings.scheduleZone();
-                long slot = Schedule.nextSlot(now, interval, offset, zone);
-                // a slot that already began (a restart during its countdown) is not run twice
-                while (lastSlotStart != Long.MIN_VALUE && Schedule.startOf(slot, interval, offset, zone) <= lastSlotStart) {
-                    slot++;
-                }
-                yield planSlot(slot);
-            }
-            case BREAK -> {
-                ContestEvent event = events.forSlot(breakIndex, settings.selection());
-                yield new Planned(event, events.cropsFor(event, breakIndex),
-                        breakAnchor + settings.breakMillis() + event.countdownMillis(), breakIndex);
-            }
+            case INTERVAL -> planSlot(scheduled ? Math.max(lastSlotStart, contest.startAt()) : lastSlotStart, free);
+            case BREAK -> planBreak(scheduled ? breakIndex + 1 : breakIndex, contest == null ? breakAnchor : free);
         };
     }
 
-    private Planned planSlot(long slot) {
-        ContestEvent event = events.forSlot(slot, settings.selection());
-        return new Planned(event, events.cropsFor(event, slot),
-                Schedule.startOf(slot, settings.intervalMillis(), settings.offsetMillis(), settings.scheduleZone()), slot);
+    private Planned planSlot(long last, long free) {
+        Slots slots = new Slots(settings.intervalMillis(), settings.offsetMillis(), settings.scheduleZone());
+        Settings.Selection selection = settings.selection();
+        long slot = slots.next(last, notBefore, free, s -> events.forSlot(s, selection).durationMillis());
+        ContestEvent event = events.forSlot(slot, selection);
+        return new Planned(event, events.cropsFor(event, slot), slots.startOf(slot), slot);
     }
 
-    /** The next {@code count} scheduled contests, for the calendar. */
+    private Planned planBreak(long index, long after) {
+        ContestEvent event = events.forSlot(index, settings.selection());
+        return new Planned(event, events.cropsFor(event, index),
+                after + settings.breakMillis() + event.countdownMillis(), index);
+    }
+
+    /** The next {@code count} scheduled contests, for the calendar. Slots that can't run are left out. */
     public List<Planned> upcoming(int count) {
-        long now = System.currentTimeMillis();
         List<Planned> out = new ArrayList<>();
-        Planned first = next(now);
-        if (first == null) {
-            return out;
-        }
-        out.add(first);
-        for (int i = 1; i < count; i++) {
-            Planned previous = out.get(i - 1);
-            if (settings.scheduleMode() == Settings.ScheduleMode.INTERVAL) {
-                out.add(planSlot(previous.slot() + 1));
-            } else {
-                long slot = previous.slot() + 1;
-                ContestEvent event = events.forSlot(slot, settings.selection());
-                long start = previous.startAt() + previous.event().durationMillis() + settings.breakMillis()
-                        + event.countdownMillis();
-                out.add(new Planned(event, events.cropsFor(event, slot), start, slot));
-            }
+        Planned planned = next(System.currentTimeMillis());
+        while (planned != null && out.size() < count) {
+            out.add(planned);
+            long end = planned.startAt() + planned.event().durationMillis();
+            planned = settings.scheduleMode() == Settings.ScheduleMode.INTERVAL
+                    ? planSlot(planned.startAt(), end) : planBreak(planned.slot() + 1, end);
         }
         return out;
     }
 
     private void begin(Planned planned) {
         contest = new Contest(planned.event(), planned.crops(), events.worldsFor(planned.event()),
-                planned.startAt(), planned.slot());
-        if (settings.scheduleMode() == Settings.ScheduleMode.INTERVAL && planned.slot() != Long.MIN_VALUE) {
-            lastSlotStart = Math.max(lastSlotStart, planned.startAt());
-            saveState();
-        }
+                rules(planned.crops()), planned.startAt(), planned.slot());
         announced.clear();
         state = State.COUNTDOWN;
         long left = planned.startAt() - System.currentTimeMillis();
@@ -278,8 +322,33 @@ public final class ContestService implements Listener {
             run();
             return;
         }
+        for (long at : settings.countdownAnnouncements()) {
+            if (Math.abs(left - at) <= 1_500L) {
+                announced.add("cd:" + at);   // said here, so the next tick doesn't say it again
+            }
+        }
         lang.broadcast("contest-countdown", audience(planned.event()), "%event%", planned.event().displayName(),
                 "%crops%", cropNames(planned.crops()), "%time%", Durations.format(left));
+    }
+
+    private Rules rules(List<String> cropIds) {
+        Map<String, CropType> types = new HashMap<>();
+        for (String id : cropIds) {
+            CropType crop = crops.get(id);
+            if (crop != null) {
+                types.put(id, crop);
+            }
+        }
+        return new Rules(settings.scoring(), settings.scoringPlaceholder(), settings.maxPlaceholderGain(),
+                settings.maxBreaksPerSecond(), settings.countRegenZones(), settings.disableBoneMeal(),
+                settings.lockIn(), settings.minimumScore(), settings.requirements(), brackets.all(), types);
+    }
+
+    // this slot is dealt with: it has begun, or it was cancelled
+    private void markRun(Contest done) {
+        if (settings.scheduleMode() == Settings.ScheduleMode.INTERVAL && done.slot() != Long.MIN_VALUE) {
+            lastSlotStart = Math.max(lastSlotStart, done.startAt());
+        }
     }
 
     /**
@@ -309,6 +378,10 @@ public final class ContestService implements Listener {
 
     private void run() {
         state = State.RUNNING;
+        markRun(contest);
+        saveState();
+        lastSave = System.currentTimeMillis();
+        running.save(contest.save());
         lang.broadcast("contest-started", audience(contest.event()), "%event%", contest.event().displayName(),
                 "%crops%", cropNames(contest.crops()), "%time%", Durations.format(contest.event().durationMillis()));
         for (Player player : Bukkit.getOnlinePlayers()) {
@@ -343,7 +416,11 @@ public final class ContestService implements Listener {
         state = State.IDLE;
         display.clear();
         live = new IdentityHashMap<>();
+        ranked.clear();
         announced.clear();
+        if (ended != null) {
+            markRun(ended);
+        }
         if (settings.scheduleMode() == Settings.ScheduleMode.BREAK && ended != null
                 && ended.slot() != Long.MIN_VALUE) {
             breakIndex++;
@@ -354,26 +431,27 @@ public final class ContestService implements Listener {
             return;
         }
         if (!payOut || !wasRunning) {
+            running.clear();
             lang.broadcast("contest-cancelled", audience(ended.event()), "%event%", ended.event().displayName());
             return;
         }
-        if (settings.scoring() == Settings.Scoring.PLACEHOLDER && !shuttingDown) {
+        Rules rules = ended.rules();
+        if (rules.scoring() == Settings.Scoring.PLACEHOLDER && !shuttingDown) {
             pollPlaceholders(ended);
         }
         lang.broadcast("contest-ended", audience(ended.event()), "%event%", ended.event().displayName());
         long finishedAt = System.currentTimeMillis();
-        int minimum = settings.minimumScore();
+        int minimum = rules.minimumScore();
         List<RewardService.Placing> placings = new ArrayList<>();
         for (String cropId : ended.crops()) {
-            CropType crop = crops.get(cropId);
-            String cropName = crop == null ? cropId : crop.displayName();
+            String cropName = cropName(ended, cropId);
             List<Participant> entries = new ArrayList<>(ended.entries(cropId));
             if (entries.isEmpty()) {
                 continue;
             }
-            List<Ranking.Placed<Participant>> placed = Ranking.rank(entries, Participant::score, minimum, brackets.all());
+            List<Ranking.Placed<Participant>> placed = Ranking.rank(entries, Participant::score, minimum, rules.brackets());
             lang.broadcastPlain("results-crop", audience(ended.event()), "%crop%", cropName,
-                    "%participants%", String.valueOf(entries.size()));
+                    "%participants%", String.valueOf(placed.size()));
             int shown = 0;
             for (Ranking.Placed<Participant> p : placed) {
                 if (shown++ >= settings.broadcastTop()) {
@@ -383,9 +461,9 @@ public final class ContestService implements Listener {
                         "%player%", p.entry().name(), "%score%", String.valueOf(p.score()),
                         "%bracket%", bracketName(p.bracket()), "%crop%", cropName);
             }
-            Set<Participant> ranked = Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<Participant> inRanking = Collections.newSetFromMap(new IdentityHashMap<>());
             for (Ranking.Placed<Participant> p : placed) {
-                ranked.add(p.entry());
+                inRanking.add(p.entry());
                 Participant entry = p.entry();
                 placings.add(new RewardService.Placing(new Result(ended.id(), ended.event().id(), cropId,
                         entry.player(), entry.name(), p.score(), p.position(), p.total(),
@@ -399,7 +477,7 @@ public final class ContestService implements Listener {
                 }
             }
             for (Participant entry : entries) {
-                if (ranked.contains(entry) || entry.score() <= 0) {
+                if (inRanking.contains(entry) || entry.score() <= 0) {
                     continue;
                 }
                 placings.add(new RewardService.Placing(new Result(ended.id(), ended.event().id(), cropId,
@@ -412,10 +490,12 @@ public final class ContestService implements Listener {
                 }
             }
         }
-        rewards.record(placings, shuttingDown);
+        rewards.record(placings, rules.brackets(), running, shuttingDown);
         if (!shuttingDown) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                settings.playSound(player, "end");
+                if (audience(ended.event()).test(player)) {
+                    settings.playSound(player, "end");
+                }
             }
         }
     }
@@ -431,12 +511,13 @@ public final class ContestService implements Listener {
             return null;
         }
         UUID id = player.getUniqueId();
+        long now = System.currentTimeMillis();
+        Rules rules = contest.rules();
         Participant entry = contest.entry(id, crop.id());
         if (entry == null) {
             String locked = contest.lockedCrop(id);
-            if (settings.lockIn() && locked != null && !locked.equals(crop.id())) {
-                CropType lockedCrop = crops.get(locked);
-                notice(player, "wrong-crop", "%crop%", lockedCrop == null ? locked : lockedCrop.displayName());
+            if (rules.lockIn() && locked != null && !locked.equals(crop.id())) {
+                notice(player, "wrong-crop", "%crop%", cropName(contest, locked));
                 return null;
             }
             Settings.Requirement unmet = unmet(player);
@@ -449,27 +530,28 @@ public final class ContestService implements Listener {
                 return null;
             }
             entry = contest.join(id, player.getName(), crop.id());
-            if (settings.lockIn()) {
+            if (rules.lockIn()) {
                 contest.lock(id, crop.id());
             }
             lang.send(player, "joined", "%crop%", crop.displayName());
             settings.playSound(player, "join");
         }
-        if (settings.scoring() == Settings.Scoring.PLACEHOLDER && entry.needsBaseline()) {
-            Participant joined = entry;
-            readPlaceholder(player, crop).ifPresent(value -> apply(player, joined, value));
+        boolean byPlaceholder = rules.scoring() == Settings.Scoring.PLACEHOLDER;
+        if (byPlaceholder && entry.needsBaseline()) {
+            readPlaceholder(player, rules, crop).ifPresent(entry::skipTo);
         }
-        if (!entry.withinRate(settings.maxBreaksPerSecond(), System.currentTimeMillis())) {
+        if (!entry.withinRate(rules.maxBreaksPerSecond(), now)) {
             return null;
         }
-        if (settings.scoring() != Settings.Scoring.PLACEHOLDER) {
+        entry.harvested(now);
+        if (!byPlaceholder) {
             entry.add(points);
         }
         return entry;
     }
 
-    private OptionalLong readPlaceholder(Player player, CropType crop) {
-        String placeholder = settings.scoringPlaceholder().replace("%collection%", crop.collection());
+    private OptionalLong readPlaceholder(Player player, Rules rules, CropType crop) {
+        String placeholder = rules.placeholder().replace("%collection%", crop.collection());
         double value = Papi.number(player, placeholder);
         if (Double.isNaN(value)) {
             if (warnedPlaceholders.add(placeholder)) {
@@ -481,8 +563,12 @@ public final class ContestService implements Listener {
         return OptionalLong.of((long) value);
     }
 
-    private void apply(Player player, Participant entry, long value) {
-        long limit = settings.maxPlaceholderGain();
+    private void apply(Player player, Rules rules, Participant entry, long value) {
+        if (!entry.harvesting(System.currentTimeMillis(), HARVEST_WINDOW)) {
+            entry.skipTo(value);
+            return;
+        }
+        long limit = rules.maxPlaceholderGain();
         long before = entry.score();
         if (!entry.reading(value, limit)) {
             plugin.getLogger().warning(player.getName() + "'s " + entry.crop() + " collection jumped by more than "
@@ -508,20 +594,17 @@ public final class ContestService implements Listener {
         }
     }
 
-    private void pollPlaceholders() {
-        pollPlaceholders(contest);
-    }
-
     private void pollPlaceholders(Contest target) {
         for (String cropId : target.crops()) {
-            CropType crop = crops.get(cropId);
+            CropType crop = target.rules().crops().get(cropId);
             if (crop == null) {
                 continue;
             }
             for (Participant entry : target.entries(cropId)) {
                 Player player = Bukkit.getPlayer(entry.player());
                 if (player != null) {
-                    readPlaceholder(player, crop).ifPresent(value -> apply(player, entry, value));
+                    readPlaceholder(player, target.rules(), crop)
+                            .ifPresent(value -> apply(player, target.rules(), entry, value));
                 }
             }
         }
@@ -530,8 +613,10 @@ public final class ContestService implements Listener {
     private void rankLive() {
         Map<Participant, Ranking.Placed<Participant>> ranks = new IdentityHashMap<>();
         for (String cropId : contest.crops()) {
-            for (Ranking.Placed<Participant> p : Ranking.rank(new ArrayList<>(contest.entries(cropId)),
-                    Participant::score, settings.minimumScore(), brackets.all())) {
+            List<Ranking.Placed<Participant>> placed = Ranking.rank(new ArrayList<>(contest.entries(cropId)),
+                    Participant::score, contest.rules().minimumScore(), contest.rules().brackets());
+            ranked.put(cropId, placed.size());
+            for (Ranking.Placed<Participant> p : placed) {
                 ranks.put(p.entry(), p);
             }
         }
@@ -556,14 +641,13 @@ public final class ContestService implements Listener {
                     "%crops%", cropNames(contest.crops()), "%time%", Durations.format(left));
         }
         Ranking.Placed<Participant> placed = live.get(entry);
-        CropType crop = crops.get(entry.crop());
         return lang.raw("display-playing", "%event%", contest.event().displayName(),
-                "%crop%", crop == null ? entry.crop() : crop.displayName(),
+                "%crop%", cropName(contest, entry.crop()),
                 "%score%", String.valueOf(entry.score()),
                 "%position%", placed == null ? "-" : String.valueOf(placed.position()),
-                "%participants%", String.valueOf(contest.entries(entry.crop()).size()),
+                "%participants%", String.valueOf(rankedPlayers(entry.crop())),
                 "%bracket%", placed == null
-                        ? lang.raw("bracket-below-minimum", "%minimum%", String.valueOf(settings.minimumScore()))
+                        ? lang.raw("bracket-below-minimum", "%minimum%", String.valueOf(contest.rules().minimumScore()))
                         : bracketName(placed.bracket()),
                 "%time%", Durations.format(left));
     }
@@ -579,6 +663,16 @@ public final class ContestService implements Listener {
 
     private String bracketName(Bracket bracket) {
         return bracket == null ? lang.raw("bracket-none") : bracket.displayName();
+    }
+
+    /** How many players are in a crop's ranking now: those who reached the minimum score. */
+    public int rankedPlayers(String crop) {
+        return ranked.getOrDefault(crop, 0);
+    }
+
+    private String cropName(Contest of, String id) {
+        CropType crop = of.rules().crops().get(id);
+        return crop == null ? id : crop.displayName();
     }
 
     public String cropNames(List<String> ids) {
@@ -602,7 +696,7 @@ public final class ContestService implements Listener {
         if (last != null && now - last.at() < NOTICE_COOLDOWN) {
             return last.requirement();
         }
-        Settings.Requirement unmet = settings.unmet(player);
+        Settings.Requirement unmet = Settings.unmet(player, contest.rules().requirements());
         if (unmet == null) {
             unmetChecks.remove(player.getUniqueId());
         } else {

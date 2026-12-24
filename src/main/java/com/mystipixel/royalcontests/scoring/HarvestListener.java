@@ -1,9 +1,9 @@
 package com.mystipixel.royalcontests.scoring;
 
-import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.contest.Contest;
 import com.mystipixel.royalcontests.contest.ContestService;
 import com.mystipixel.royalcontests.contest.Participant;
+import com.mystipixel.royalcontests.contest.Rules;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.crop.PlacedBlocks;
@@ -24,6 +24,7 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Decides whether a broken block counts, for every scoring mode. It counts only if a contest is running
@@ -40,16 +41,21 @@ public final class HarvestListener implements Listener {
     private record PendingDrops(Participant entry, CropType crop, int stackedAbove) {
     }
 
-    private final Settings settings;
+    // the world too: Garden worlds share coordinates
+    private record BlockKey(UUID world, int x, int y, int z) {
+        static BlockKey of(Block block) {
+            return new BlockKey(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ());
+        }
+    }
+
     private final CropRegistry crops;
     private final PlacedBlocks placed;
     private final ContestService contests;
     private final RegenZones regenZones;
-    private final Map<Long, PendingDrops> pending = new HashMap<>();
+    private final Map<BlockKey, PendingDrops> pending = new HashMap<>();
 
-    public HarvestListener(Settings settings, CropRegistry crops, PlacedBlocks placed, ContestService contests,
+    public HarvestListener(CropRegistry crops, PlacedBlocks placed, ContestService contests,
                            RegenZones regenZones) {
-        this.settings = settings;
         this.crops = crops;
         this.placed = placed;
         this.contests = contests;
@@ -59,18 +65,23 @@ public final class HarvestListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBreak(BlockBreakEvent event) {
         Block block = event.getBlock();
-        CropType crop = crops.byBlock(block.getType());
-        if (crop == null) {
-            return;
-        }
         // Whatever happens next, this position no longer holds a placed block.
-        boolean natural = !crop.naturalOnly() || !placed.unmark(block);
+        boolean wasPlaced = crops.tracksPlacement(block.getType()) && placed.unmark(block);
         Contest contest = contests.contest();
-        Player player = event.getPlayer();
-        if (contests.state() != ContestService.State.RUNNING || contest == null || !contest.has(crop.id())
-                || !contest.counts(block.getWorld().getName()) || !natural) {
+        if (contests.state() != ContestService.State.RUNNING || contest == null) {
             return;
         }
+        Rules rules = contest.rules();
+        CropType crop = rules.cropOf(block.getType());
+        if (crop == null || !contest.counts(block.getWorld().getName())) {
+            return;
+        }
+        // a player may have placed the base of a column, but not what grew on it
+        boolean baseCounts = !crop.naturalOnly() || !wasPlaced;
+        if (!baseCounts && !crop.stacked()) {
+            return;
+        }
+        Player player = event.getPlayer();
         if (player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR) {
             return;
         }
@@ -78,35 +89,40 @@ public final class HarvestListener implements Listener {
                 && ageable.getAge() < ageable.getMaximumAge()) {
             return;
         }
-        if (inUncountedRegenZone(block)) {
+        if (inUncountedRegenZone(rules.countRegenZones(), block)) {
             return;
         }
         int stacked = crop.stacked() ? countStackedAbove(block, crop) : 0;
-        int blocks = 1 + stacked;
+        int blocks = (baseCounts ? 1 : 0) + stacked;
+        if (blocks == 0) {
+            return;
+        }
 
-        switch (settings.scoring()) {
+        switch (rules.scoring()) {
             case BLOCKS -> contests.score(player, crop, (long) crop.points() * blocks);
             case PLACEHOLDER -> contests.score(player, crop, 0);
             case DROPS -> {
                 Participant entry = contests.score(player, crop, 0);
-                if (entry != null) {
-                    pending.put(key(block), new PendingDrops(entry, crop, stacked));
+                if (entry != null && baseCounts) {
+                    pending.put(BlockKey.of(block), new PendingDrops(entry, crop, stacked));
+                } else if (entry != null) {
+                    entry.add(stacked);
                 }
             }
         }
     }
 
     // last of the checks, so the zone lookup runs once per break that would otherwise count
-    boolean inUncountedRegenZone(Block block) {
-        return !settings.countRegenZones() && regenZones.contains(block);
+    boolean inUncountedRegenZone(boolean countZones, Block block) {
+        return !countZones && regenZones.contains(block);
     }
 
     // sugar cane and cactus break as a column, and only the bottom block fires a break event
     private int countStackedAbove(Block block, CropType crop) {
         int count = 0;
         Block above = block.getRelative(BlockFace.UP);
-        while (count < 32 && crop.blocks().contains(above.getType())) {
-            if (!crop.naturalOnly() || !placed.unmark(above)) {
+        for (int height = 0; height < 32 && crop.blocks().contains(above.getType()); height++) {
+            if (!placed.unmark(above) || !crop.naturalOnly()) {
                 count++;
             }
             above = above.getRelative(BlockFace.UP);
@@ -120,7 +136,7 @@ public final class HarvestListener implements Listener {
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDrops(BlockDropItemEvent event) {
-        PendingDrops drops = pending.remove(key(event.getBlock()));
+        PendingDrops drops = pending.remove(BlockKey.of(event.getBlock()));
         if (drops == null) {
             return;
         }
@@ -139,7 +155,7 @@ public final class HarvestListener implements Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onFertilize(BlockFertilizeEvent event) {
         Contest contest = contests.contest();
-        if (settings.disableBoneMeal() && contests.state() == ContestService.State.RUNNING && contest != null
+        if (contest != null && contests.state() == ContestService.State.RUNNING && contest.rules().disableBoneMeal()
                 && contest.counts(event.getBlock().getWorld().getName())) {
             event.setCancelled(true);
         }
@@ -148,10 +164,5 @@ public final class HarvestListener implements Listener {
     /** Forget breaks whose drops never came (creative, cancelled drops), so the map cannot grow. */
     public void clearStale() {
         pending.clear();
-    }
-
-    private static long key(Block block) {
-        return ((long) block.getX() & 0x3FFFFFF) << 38 | ((long) block.getZ() & 0x3FFFFFF) << 12
-                | ((long) block.getY() & 0xFFF);
     }
 }
