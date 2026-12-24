@@ -60,6 +60,7 @@ public final class UnsavedResults {
                 w.set("personal-best", reward.personalBest());
                 w.set("actions", reward.actions());
                 w.set("timestamp", reward.timestamp());
+                w.set("profile", reward.profile() == null ? null : reward.profile().toString());
             }
         }
         String contestId = placings.get(0).result().contestId().replaceAll("[^A-Za-z0-9_.@-]", "_");
@@ -117,7 +118,8 @@ public final class UnsavedResults {
                     w.getString("event-name", result.event()), result.crop(), result.score(),
                     w.getLong("personal-best", result.score()), result.bracket(),
                     w.getString("bracket-display", result.bracket()), result.position(), result.total(),
-                    w.getStringList("actions"), w.getLong("timestamp", result.finishedAt()));
+                    w.getStringList("actions"), w.getLong("timestamp", result.finishedAt()),
+                    w.getString("profile") == null ? null : UUID.fromString(w.getString("profile")));
             out.add(new Database.Placing(result, reward));
         }
         return out;

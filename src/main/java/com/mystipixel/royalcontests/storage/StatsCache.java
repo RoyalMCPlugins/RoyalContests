@@ -3,6 +3,7 @@ package com.mystipixel.royalcontests.storage;
 import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
 import org.bukkit.Bukkit;
@@ -33,13 +34,15 @@ public final class StatsCache implements Listener {
     private final Plugin plugin;
     private final Settings settings;
     private final CropRegistry crops;
+    private final SkyblockProfiles profiles;
     private Database database;
     private final Map<UUID, Map<String, PlayerStats>> stats = new ConcurrentHashMap<>();
-    private final Map<UUID, Integer> unclaimed = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<UUID, Integer>> unclaimed = new ConcurrentHashMap<>();
     private final Map<String, List<Leader>> leaders = new ConcurrentHashMap<>();
     private BukkitTask refresher;
 
-    public StatsCache(Plugin plugin, Settings settings, CropRegistry crops) {
+    public StatsCache(Plugin plugin, Settings settings, CropRegistry crops, SkyblockProfiles profiles) {
+        this.profiles = profiles;
         this.plugin = plugin;
         this.settings = settings;
         this.crops = crops;
@@ -111,7 +114,7 @@ public final class StatsCache implements Listener {
             }
             stats.put(player, byCrop);
         });
-        database.pendingCount(player).thenAccept(count -> unclaimed.put(player, count));
+        database.pendingCounts(player).thenAccept(counts -> unclaimed.put(player, counts));
     }
 
     public PlayerStats stats(UUID player, String crop) {
@@ -123,8 +126,19 @@ public final class StatsCache implements Listener {
         return stats.getOrDefault(player, Map.of());
     }
 
+    /** Rewards the player can claim now: those of the profile they are on. */
     public int unclaimed(UUID player) {
-        return unclaimed.getOrDefault(player, 0);
+        Map<UUID, Integer> counts = unclaimed.get(player);
+        if (counts == null || counts.isEmpty()) {
+            return 0;
+        }
+        int total = 0;
+        for (Map.Entry<UUID, Integer> entry : counts.entrySet()) {
+            if (profiles.canReceive(player, entry.getKey())) {
+                total += entry.getValue();
+            }
+        }
+        return total;
     }
 
     public List<Leader> leaders(String crop) {

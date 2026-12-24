@@ -6,6 +6,7 @@ import com.mystipixel.royalcontests.config.Settings;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.hook.Papi;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.storage.Records.Result;
 import com.mystipixel.royalcontests.storage.RewardService;
 import com.mystipixel.royalcontests.storage.RunningContest;
@@ -27,6 +28,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
@@ -69,6 +71,7 @@ public final class ContestService implements Listener {
     private final RewardService rewards;
     private final ContestDisplay display;
     private final RunningContest running;
+    private final SkyblockProfiles profiles;
     private final File stateFile;
 
     private State state = State.IDLE;
@@ -94,7 +97,8 @@ public final class ContestService implements Listener {
 
     public ContestService(Plugin plugin, Settings settings, Lang lang, CropRegistry crops, EventRegistry events,
                           BracketTable brackets, RewardService rewards, RunningContest running,
-                          ContestDisplay display) {
+                          ContestDisplay display, SkyblockProfiles profiles) {
+        this.profiles = profiles;
         this.plugin = plugin;
         this.settings = settings;
         this.lang = lang;
@@ -468,7 +472,7 @@ public final class ContestService implements Listener {
                 placings.add(new RewardService.Placing(new Result(ended.id(), ended.event().id(), cropId,
                         entry.player(), entry.name(), p.score(), p.position(), p.total(),
                         p.bracket() == null ? null : p.bracket().id(), finishedAt),
-                        ended.event().displayName(), p.bracket(), cropName));
+                        ended.event().displayName(), p.bracket(), cropName, entry.profile()));
                 Player online = Bukkit.getPlayer(entry.player());
                 if (online != null) {
                     lang.send(online, "result-personal", "%crop%", cropName, "%score%", String.valueOf(p.score()),
@@ -482,7 +486,7 @@ public final class ContestService implements Listener {
                 }
                 placings.add(new RewardService.Placing(new Result(ended.id(), ended.event().id(), cropId,
                         entry.player(), entry.name(), entry.score(), 0, placed.size(), null, finishedAt),
-                        ended.event().displayName(), null, cropName));
+                        ended.event().displayName(), null, cropName, entry.profile()));
                 Player online = Bukkit.getPlayer(entry.player());
                 if (online != null) {
                     lang.send(online, "below-minimum", "%crop%", cropName, "%score%", String.valueOf(entry.score()),
@@ -513,11 +517,20 @@ public final class ContestService implements Listener {
         UUID id = player.getUniqueId();
         long now = System.currentTimeMillis();
         Rules rules = contest.rules();
+        UUID profile = profiles.active(id);
+        if (profile == null && profiles.present()) {
+            return null;   // still loading
+        }
         Participant entry = contest.entry(id, crop.id());
         if (entry == null) {
             String locked = contest.lockedCrop(id);
             if (rules.lockIn() && locked != null && !locked.equals(crop.id())) {
                 notice(player, "wrong-crop", "%crop%", cropName(contest, locked));
+                return null;
+            }
+            List<Participant> others = contest.entriesOf(id);
+            if (!others.isEmpty() && !Objects.equals(others.get(0).profile(), profile)) {
+                notice(player, "wrong-profile");
                 return null;
             }
             Settings.Requirement unmet = unmet(player);
@@ -529,12 +542,16 @@ public final class ContestService implements Listener {
                 }
                 return null;
             }
-            entry = contest.join(id, player.getName(), crop.id());
+            entry = contest.join(id, player.getName(), crop.id(), profile);
             if (rules.lockIn()) {
                 contest.lock(id, crop.id());
             }
             lang.send(player, "joined", "%crop%", crop.displayName());
             settings.playSound(player, "join");
+        } else if (!Objects.equals(entry.profile(), profile)) {
+            // an entry and its reward belong to one profile; farming on another doesn't help it
+            notice(player, "wrong-profile");
+            return null;
         }
         boolean byPlaceholder = rules.scoring() == Settings.Scoring.PLACEHOLDER;
         if (byPlaceholder && entry.needsBaseline()) {
@@ -594,6 +611,19 @@ public final class ContestService implements Listener {
         }
     }
 
+    /** A coop member who left was paid out: their entry goes with them to their other profile. */
+    public void moved(UUID player, UUID from, UUID to) {
+        if (contest == null) {
+            return;
+        }
+        for (Participant entry : contest.entriesOf(player)) {
+            if (from.equals(entry.profile())) {
+                entry.moveTo(to);
+                entry.rebaseline();
+            }
+        }
+    }
+
     private void pollPlaceholders(Contest target) {
         for (String cropId : target.crops()) {
             CropType crop = target.rules().crops().get(cropId);
@@ -602,7 +632,7 @@ public final class ContestService implements Listener {
             }
             for (Participant entry : target.entries(cropId)) {
                 Player player = Bukkit.getPlayer(entry.player());
-                if (player != null) {
+                if (player != null && Objects.equals(entry.profile(), profiles.active(entry.player()))) {
                     readPlaceholder(player, target.rules(), crop)
                             .ifPresent(value -> apply(player, target.rules(), entry, value));
                 }

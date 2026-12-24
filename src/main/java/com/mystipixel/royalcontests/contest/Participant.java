@@ -10,6 +10,8 @@ public final class Participant {
     private final UUID player;
     private final String name;
     private final String crop;
+    // the RoyalSkyblock profile this entry belongs to; null without profiles
+    private UUID profile;
     private long score;
     // the highest placeholder reading so far, or Long.MIN_VALUE when the next one is a new baseline
     private long highest = Long.MIN_VALUE;
@@ -19,6 +21,11 @@ public final class Participant {
     private int breaksThisSecond;
 
     public Participant(UUID player, String name, String crop) {
+        this(player, name, crop, null);
+    }
+
+    public Participant(UUID player, String name, String crop, UUID profile) {
+        this.profile = profile;
         this.player = player;
         this.name = name;
         this.crop = crop;
@@ -34,6 +41,15 @@ public final class Participant {
 
     public String crop() {
         return crop;
+    }
+
+    /** The profile this entry was made on, which its reward goes to; null without profiles. */
+    public UUID profile() {
+        return profile;
+    }
+
+    public void moveTo(UUID profile) {
+        this.profile = profile;
     }
 
     public long score() {

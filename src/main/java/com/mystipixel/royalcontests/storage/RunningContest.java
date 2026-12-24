@@ -20,8 +20,11 @@ import java.util.logging.Logger;
  */
 public final class RunningContest {
 
-    /** One player's entry. {@code locked} when it is the only crop they may compete in. */
-    public record Entry(UUID player, String name, String crop, long score, boolean locked) {
+    /**
+     * One player's entry. {@code locked} when it is the only crop they may compete in; {@code profile} is the
+     * RoyalSkyblock profile they compete on, or null.
+     */
+    public record Entry(UUID player, String name, String crop, long score, boolean locked, UUID profile) {
     }
 
     /** A contest as it was last saved. */
@@ -110,6 +113,7 @@ public final class RunningContest {
             row.set("crop", entry.crop());
             row.set("score", entry.score());
             row.set("locked", entry.locked());
+            row.set("profile", entry.profile() == null ? null : entry.profile().toString());
         }
         return yaml;
     }
@@ -128,7 +132,8 @@ public final class RunningContest {
                 ConfigurationSection row = rows.getConfigurationSection(key);
                 if (row != null) {
                     entries.add(new Entry(UUID.fromString(row.getString("uuid", "")), row.getString("name", "?"),
-                            row.getString("crop"), row.getLong("score"), row.getBoolean("locked")));
+                            row.getString("crop"), row.getLong("score"), row.getBoolean("locked"),
+                            row.getString("profile") == null ? null : UUID.fromString(row.getString("profile"))));
                 }
             }
         }

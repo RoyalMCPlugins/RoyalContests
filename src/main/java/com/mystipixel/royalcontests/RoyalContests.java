@@ -20,6 +20,7 @@ import com.mystipixel.royalcontests.gui.Menus;
 import com.mystipixel.royalcontests.hook.ContestExpansion;
 import com.mystipixel.royalcontests.hook.Papi;
 import com.mystipixel.royalcontests.hook.RegenZones;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.scoring.HarvestListener;
 import com.mystipixel.royalcontests.storage.Database;
 import com.mystipixel.royalcontests.storage.RewardService;
@@ -36,6 +37,7 @@ import java.nio.file.Files;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.logging.Level;
 
 /**
@@ -82,13 +84,15 @@ public final class RoyalContests extends JavaPlugin {
             return;
         }
 
-        this.cache = new StatsCache(this, settings, crops);
-        this.rewards = new RewardService(this, database, settings, lang, brackets, cache);
+        SkyblockProfiles profiles = new SkyblockProfiles(getLogger());
+        this.cache = new StatsCache(this, settings, crops, profiles);
+        this.rewards = new RewardService(this, database, settings, lang, brackets, cache, profiles);
         rewards.reportStuck();
         rewards.retryUnsaved();
         ContestDisplay display = new ContestDisplay(settings, lang);
         this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards,
-                new RunningContest(getDataFolder(), getLogger(), database::onWorker), display);
+                new RunningContest(getDataFolder(), getLogger(), database::onWorker), display,
+                profiles);
         PlacedBlocks placed = new PlacedBlocks(this, crops);
         this.regenZones = new RegenZones(getLogger());
         regenZones.hook(getServer().getPluginManager());
@@ -97,12 +101,30 @@ public final class RoyalContests extends JavaPlugin {
                     + (settings.countRegenZones() ? "count" : "don't count") + " (scoring.count-regen-zones).");
         }
         this.harvests = new HarvestListener(crops, placed, contests, regenZones);
-        this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache);
+        this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache, profiles);
 
         PluginManager plugins = getServer().getPluginManager();
-        if (com.mystipixel.royalcontests.hook.ProfileSwitches.hook(this, plugins, getLogger(), contests::rebaseline)
-                && settings.scoring() == Settings.Scoring.PLACEHOLDER) {
-            getLogger().info("Hooked RoyalSkyblock: placeholder scores start a new baseline on a profile switch.");
+        profiles.listen(this, plugins, new SkyblockProfiles.Changes() {
+            @Override
+            public void switched(UUID player) {
+                contests.rebaseline(player);
+            }
+
+            @Override
+            public void moved(UUID player, UUID from, UUID toPlayer, UUID to) {
+                rewards.moved(player, from, toPlayer, to);
+                if (player.equals(toPlayer)) {
+                    contests.moved(player, from, to);
+                }
+            }
+
+            @Override
+            public void lost(UUID player, UUID profile) {
+                rewards.lost(player, profile);
+            }
+        });
+        if (profiles.present()) {
+            getLogger().info("Hooked RoyalSkyblock: a contest reward is claimed on the profile it was earned on.");
         }
         plugins.registerEvents(placed, this);
         plugins.registerEvents(harvests, this);

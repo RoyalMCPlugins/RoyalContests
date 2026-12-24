@@ -12,6 +12,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -48,9 +49,11 @@ public final class RewardService {
     private final UnsavedResults unsaved;
     private final Set<String> keptUnsaved = new HashSet<>();
     private final SkyblockSave skyblock;
+    private final SkyblockProfiles profiles;
 
     public RewardService(Plugin plugin, Database database, Settings settings, Lang lang,
-                         BracketTable brackets, StatsCache cache) {
+                         BracketTable brackets, StatsCache cache, SkyblockProfiles profiles) {
+        this.profiles = profiles;
         this.plugin = plugin;
         this.database = database;
         this.settings = settings;
@@ -61,8 +64,9 @@ public final class RewardService {
         this.skyblock = new SkyblockSave(plugin.getLogger());
     }
 
-    /** One placing of a finished contest; {@code bracket} is null below the brackets. */
-    public record Placing(Result result, String eventName, Bracket bracket, String cropName) {
+    /** One placing of a finished contest; {@code bracket} is null below the brackets, {@code profile} without
+     *  RoyalSkyblock. */
+    public record Placing(Result result, String eventName, Bracket bracket, String cropName, UUID profile) {
     }
 
     /**
@@ -225,7 +229,7 @@ public final class RewardService {
         return bracket == null ? null : new PendingReward(-1, result.player(), result.playerName(),
                 placing.eventName(), result.crop(), result.score(), result.score(), bracket.id(),
                 bracket.displayName(), result.position(), result.total(),
-                actions(bracket, result, placing.cropName()), System.currentTimeMillis());
+                actions(bracket, result, placing.cropName()), System.currentTimeMillis(), placing.profile());
     }
 
     private void announce(Placing placing, PendingReward reward, Database.Recorded recorded, boolean shuttingDown) {
@@ -241,23 +245,18 @@ public final class RewardService {
         if (reward == null || recorded.rewardId() <= 0) {
             return;
         }
-        if (settings.autoClaim() && !shuttingDown) {
-            claim(player, withId(reward, recorded.rewardId()), ignored -> { });
+        if (settings.autoClaim() && !shuttingDown && canClaimNow(player, reward)) {
+            claim(player, reward.withId(recorded.rewardId()), ignored -> { });
         } else {
             lang.send(player, "reward-waiting", "%bracket%", placing.bracket().displayName(),
                     "%crop%", placing.cropName());
         }
     }
 
-    private static PendingReward withId(PendingReward r, int id) {
-        return new PendingReward(id, r.player(), r.playerName(), r.eventName(), r.crop(), r.score(),
-                r.personalBest(), r.bracket(), r.bracketDisplay(), r.position(), r.total(), r.actions(), r.timestamp());
-    }
-
     private static List<String> actions(Bracket bracket, Result result, String cropName) {
-        // %player% stays as it is until the claim: the player may have a new name by then
-        String[] placeholders = {"%uuid%", result.player().toString(),
-                "%crop%", result.crop(), "%crop_name%", cropName, "%score%", String.valueOf(result.score()),
+        // %player% and %uuid% stay as they are until the claim: the player may have a new name by then, and a
+        // coop can claim what a member who left had earned
+        String[] placeholders = {"%crop%", result.crop(), "%crop_name%", cropName, "%score%", String.valueOf(result.score()),
                 "%position%", String.valueOf(result.position()), "%participants%", String.valueOf(result.total()),
                 "%bracket%", bracket.id()};
         List<String> out = new ArrayList<>();
@@ -269,6 +268,29 @@ public final class RewardService {
             out.add(MESSAGE_PREFIX + Text.fill(message, placeholders).replace("||", "|"));
         }
         return out;
+    }
+
+    /** Whether the player is on the profile the reward was earned on (always, without RoyalSkyblock). */
+    public boolean canClaimNow(Player player, PendingReward reward) {
+        return profiles.canReceive(player.getUniqueId(), reward.profile());
+    }
+
+    /** Rewards follow what happens to the profile they were earned on. */
+    public void moved(UUID player, UUID from, UUID toPlayer, UUID to) {
+        database.moveRewards(player, from, toPlayer, to).thenAccept(count -> onMain(() -> {
+            cache.invalidate(player);
+            cache.invalidate(toPlayer);
+        }));
+    }
+
+    public void lost(UUID player, UUID profile) {
+        database.loseRewards(player, profile).thenAccept(count -> {
+            if (count > 0) {
+                plugin.getLogger().info(count + " unclaimed contest reward(s) of " + player
+                        + " went with their profile " + profile + ".");
+            }
+            onMain(() -> cache.invalidate(player));
+        });
     }
 
     /**
@@ -283,6 +305,11 @@ public final class RewardService {
 
     private void claim(Player player, PendingReward reward, boolean save, Consumer<Boolean> done) {
         int id = reward.id();
+        if (!canClaimNow(player, reward)) {
+            lang.send(player, "reward-other-profile", "%bracket%", reward.bracketDisplay(), "%event%", reward.eventName());
+            done.accept(false);
+            return;
+        }
         if (!claiming.add(id)) {
             done.accept(false);
             return;
@@ -304,6 +331,11 @@ public final class RewardService {
             }
             if (!player.isOnline()) {
                 // a give command for someone who isn't here gives nothing and still "succeeds"
+                putBack(owner, reward, null, done);
+                return;
+            }
+            if (!canClaimNow(player, reward)) {
+                // they switched profile while the database answered
                 putBack(owner, reward, null, done);
                 return;
             }
@@ -359,7 +391,8 @@ public final class RewardService {
         // without the player the outcome is known now; the menu that asked is gone with them
         if (tell == null) {
             plugin.getLogger().info("Reward #" + id + " of " + reward.playerName()
-                    + " was not given because they left while claiming it; it is still waiting for them.");
+                    + " was not given because they left or switched profile while claiming it; it is still waiting"
+                    + " for them.");
         }
     }
 
@@ -378,7 +411,8 @@ public final class RewardService {
     }
 
     public void claimAll(Player player, Consumer<Integer> done) {
-        database.pending(player.getUniqueId()).thenAccept(rewards -> onMain(() -> {
+        database.pending(player.getUniqueId()).thenAccept(waiting -> onMain(() -> {
+            List<PendingReward> rewards = waiting.stream().filter(reward -> canClaimNow(player, reward)).toList();
             if (rewards.isEmpty()) {
                 done.accept(0);
                 return;
@@ -427,7 +461,8 @@ public final class RewardService {
         int unknown = 0;
         List<String> messages = new ArrayList<>();
         for (String action : reward.actions()) {
-            String line = action.replace("%player%", player.getName());
+            String line = action.replace("%player%", player.getName())
+                    .replace("%uuid%", player.getUniqueId().toString());
             if (line.startsWith(MESSAGE_PREFIX)) {
                 messages.add(line.substring(MESSAGE_PREFIX.length()));
                 continue;

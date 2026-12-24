@@ -59,9 +59,13 @@ class DatabaseTest {
     }
 
     private Database.Placing placing(String contestId, UUID who, String bracket) {
+        return placing(contestId, who, bracket, null);
+    }
+
+    private Database.Placing placing(String contestId, UUID who, String bracket, UUID profile) {
         Result result = new Result(contestId, "summer", "wheat", who, "Steve", 500, 1, 3, bracket, 1_000L);
         PendingReward reward = bracket == null ? null : new PendingReward(-1, who, "Steve", "&6Summer",
-                "wheat", 500, 500, bracket, "&6Gold", 1, 3, List.of("say %player% won", "[message] hi"), 1_000L);
+                "wheat", 500, 500, bracket, "&6Gold", 1, 3, List.of("say %player% won", "[message] hi"), 1_000L, profile);
         return new Database.Placing(result, reward);
     }
 
@@ -159,7 +163,7 @@ class DatabaseTest {
         ContestEvent event = new ContestEvent("jacobs", "&eJacob", List.of("wheat", "carrot"), 1, 60_000, 5_000,
                 List.of("garden_*"), 2);
         RunningContest.Saved saved = new RunningContest.Saved(event, List.of("wheat"), List.of("garden_*"), 1_000L,
-                Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true)));
+                Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true, UUID.randomUUID())));
         RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run);
         assertEquals(null, running.load());
         running.save(saved);
@@ -175,5 +179,52 @@ class DatabaseTest {
         running.clear();
         assertEquals(null, running.load());
         assertEquals(0, dir.toFile().listFiles((d, name) -> name.startsWith("running-contest")).length);
+    }
+
+    @Test
+    void rewardsFollowTheirProfile() {
+        UUID coop = UUID.randomUUID();
+        UUID solo = UUID.randomUUID();
+        UUID mate = UUID.randomUUID();
+        database.record(List.of(placing("summer@5", player, "gold", coop), placing("summer@6", player, "gold", null)),
+                id -> 0).join();
+        Map<UUID, Integer> expected = new java.util.HashMap<>();
+        expected.put(coop, 1);
+        expected.put(null, 1);
+        assertEquals(expected, database.pendingCounts(player).join());
+
+        assertEquals(1, database.moveRewards(player, coop, player, solo).join());
+        assertEquals(0, database.moveRewards(player, coop, player, solo).join(), "safe to repeat");
+        assertEquals(1, database.moveRewards(player, solo, mate, solo).join());
+        assertEquals(solo, database.pending(mate).join().get(0).profile());
+        assertEquals(mate, database.pending(mate).join().get(0).player());
+
+        assertEquals(1, database.loseRewards(mate, solo).join());
+        assertEquals(0, database.pending(mate).join().size());
+        assertEquals(1, database.pending(player).join().size(), "the one on no profile is untouched");
+    }
+
+    @Test
+    void anOlderDatabaseGainsTheProfileColumn() throws Exception {
+        database.close();
+        File folder = new File(dir.toFile(), "old");
+        assertTrue(folder.mkdirs());
+        try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + new File(folder, "data.db"));
+             var s = c.createStatement()) {
+            s.executeUpdate("CREATE TABLE pending_rewards (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid VARCHAR(36) NOT NULL, "
+                    + "player_name VARCHAR(64) NOT NULL, event_name TEXT NOT NULL, crop VARCHAR(64) NOT NULL, score BIGINT, "
+                    + "personal_best BIGINT, bracket VARCHAR(32) NOT NULL, bracket_display TEXT NOT NULL, position INT, "
+                    + "total_participants INT, commands TEXT NOT NULL, timestamp BIGINT NOT NULL, claimed INT DEFAULT 0)");
+            s.executeUpdate("INSERT INTO pending_rewards (uuid, player_name, event_name, crop, bracket, bracket_display, "
+                    + "commands, timestamp) VALUES ('" + player + "', 'Steve', 'x', 'wheat', 'gold', 'Gold', 'say hi', 1)");
+        }
+        for (int start = 0; start < 2; start++) {
+            database = new Database(plugin(folder));
+            database.open(null);
+            assertEquals(null, database.pending(player).join().get(0).profile());
+            if (start == 0) {
+                database.close();
+            }
+        }
     }
 }

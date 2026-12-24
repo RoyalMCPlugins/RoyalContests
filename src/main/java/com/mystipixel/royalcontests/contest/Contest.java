@@ -61,7 +61,7 @@ public final class Contest {
         for (Map<UUID, Participant> byPlayer : entries.values()) {
             for (Participant entry : byPlayer.values()) {
                 rows.add(new RunningContest.Entry(entry.player(), entry.name(), entry.crop(), entry.score(),
-                        entry.crop().equals(locked.get(entry.player()))));
+                        entry.crop().equals(locked.get(entry.player())), entry.profile()));
             }
         }
         return new RunningContest.Saved(event, crops, worlds, startAt, slot, rows);
@@ -74,7 +74,7 @@ public final class Contest {
             if (!contest.has(row.crop())) {
                 continue;
             }
-            contest.join(row.player(), row.name(), row.crop()).setScore(row.score());
+            contest.join(row.player(), row.name(), row.crop(), row.profile()).setScore(row.score());
             if (row.locked()) {
                 contest.lock(row.player(), row.crop());
             }
@@ -124,8 +124,9 @@ public final class Contest {
         return byPlayer == null ? null : byPlayer.get(player);
     }
 
-    public Participant join(UUID player, String name, String crop) {
-        return entries.get(crop).computeIfAbsent(player, id -> new Participant(id, name, crop));
+    /** @param profile the player's RoyalSkyblock profile, which the entry belongs to; null without profiles */
+    public Participant join(UUID player, String name, String crop, UUID profile) {
+        return entries.get(crop).computeIfAbsent(player, id -> new Participant(id, name, crop, profile));
     }
 
     public Collection<Participant> entries(String crop) {
