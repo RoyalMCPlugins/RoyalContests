@@ -164,11 +164,12 @@ class DatabaseTest {
                 List.of("garden_*"), 2);
         RunningContest.Saved saved = new RunningContest.Saved(event, List.of("wheat"), List.of("garden_*"), 1_000L,
                 Long.MIN_VALUE, List.of(new RunningContest.Entry(player, "Steve", "wheat", 321, true, UUID.randomUUID())));
-        RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run);
+        RunningContest running = new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"));
         assertEquals(null, running.load());
         running.save(saved);
         running.save(saved);
-        assertEquals(saved, new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest"), Runnable::run).load());
+        running.onFiles(() -> null).join();
+        assertEquals(saved, new RunningContest(dir.toFile(), Logger.getLogger("DatabaseTest")).load());
 
         Rules rules = new Rules(Settings.Scoring.BLOCKS, "", 0, 0, false, false, true, 1, List.of(), List.of(), Map.of());
         Contest contest = Contest.restore(saved, rules);
@@ -177,6 +178,7 @@ class DatabaseTest {
         assertEquals(saved, contest.save());
 
         running.clear();
+        running.close();
         assertEquals(null, running.load());
         assertEquals(0, dir.toFile().listFiles((d, name) -> name.startsWith("running-contest")).length);
     }
@@ -186,8 +188,8 @@ class DatabaseTest {
         UUID coop = UUID.randomUUID();
         UUID solo = UUID.randomUUID();
         UUID mate = UUID.randomUUID();
-        database.record(List.of(placing("summer@5", player, "gold", coop), placing("summer@6", player, "gold", null)),
-                id -> 0).join();
+        int firstId = database.record(List.of(placing("summer@5", player, "gold", coop),
+                placing("summer@6", player, "gold", null)), id -> 0).join().get(0).rewardId();
         Map<UUID, Integer> expected = new java.util.HashMap<>();
         expected.put(coop, 1);
         expected.put(null, 1);
@@ -202,6 +204,9 @@ class DatabaseTest {
         assertEquals(1, database.loseRewards(mate, solo).join());
         assertEquals(0, database.pending(mate).join().size());
         assertEquals(1, database.pending(player).join().size(), "the one on no profile is untouched");
+
+        assertTrue(database.settleStuck(firstId, true).join(), "staff can give a lost reward back");
+        assertEquals(null, database.pending(mate).join().get(0).profile(), "on any profile, as its own is gone");
     }
 
     @Test

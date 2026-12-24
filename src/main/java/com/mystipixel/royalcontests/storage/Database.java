@@ -588,14 +588,17 @@ public final class Database {
         });
     }
 
-    /** Settle a stuck reward by staff: back to claimable, or marked paid. True if it was stuck. */
+    /**
+     * Settle a stuck reward by staff: back to claimable, or marked paid. A reward lost with its profile can be
+     * given back too; it is then claimable on any profile. True if there was something to settle.
+     */
     public CompletableFuture<Boolean> settleStuck(int id, boolean giveBack) {
         return submit("settling a stuck reward", c -> {
-            try (PreparedStatement ps = c.prepareStatement(
-                    "UPDATE pending_rewards SET claimed = ? WHERE id = ? AND claimed = ?")) {
-                ps.setInt(1, giveBack ? UNCLAIMED : CLAIMED);
-                ps.setInt(2, id);
-                ps.setInt(3, PAYING);
+            try (PreparedStatement ps = c.prepareStatement(giveBack
+                    ? "UPDATE pending_rewards SET profile = CASE WHEN claimed = " + LOST + " THEN NULL ELSE profile END, "
+                    + "claimed = " + UNCLAIMED + " WHERE id = ? AND claimed IN (" + PAYING + ", " + LOST + ")"
+                    : "UPDATE pending_rewards SET claimed = " + CLAIMED + " WHERE id = ? AND claimed = " + PAYING)) {
+                ps.setInt(1, id);
                 return ps.executeUpdate() == 1;
             }
         });

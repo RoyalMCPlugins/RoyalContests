@@ -57,6 +57,11 @@ public final class Settings extends YamlFile {
         return parse(ScheduleMode.class, "schedule.mode", ScheduleMode.INTERVAL);
     }
 
+    /** All that decides when contests start, to tell whether a reload changed it. */
+    public String scheduleKey() {
+        return scheduleMode() + " " + intervalMillis() + " " + offsetMillis() + " " + scheduleZone() + " " + breakMillis();
+    }
+
     /** Contests start every this long, on the clock (interval mode). */
     public long intervalMillis() {
         return Math.max(60_000L, duration("schedule.interval", 3_600_000L));

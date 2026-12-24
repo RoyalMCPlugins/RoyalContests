@@ -52,12 +52,12 @@ class RegenZoneScoringTest {
 
     @Test
     void withoutRoyalRegenNothingChanges() {
-        HarvestListener listener = new HarvestListener(null, null, null, RegenZonesTestAccess.none());
+        HarvestListener listener = new HarvestListener(null, null, RegenZonesTestAccess.none());
         assertFalse(listener.inUncountedRegenZone(false, BLOCK));
     }
 
     private static HarvestListener listener(int[] lookups, boolean inZone) {
-        return new HarvestListener(null, null, null, RegenZonesTestAccess.of(block -> {
+        return new HarvestListener(null, null, RegenZonesTestAccess.of(block -> {
             lookups[0]++;
             return inZone;
         }));

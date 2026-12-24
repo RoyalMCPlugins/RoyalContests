@@ -11,6 +11,7 @@ import com.mystipixel.royalcontests.storage.Records.Result;
 import com.mystipixel.royalcontests.storage.RewardService;
 import com.mystipixel.royalcontests.storage.RunningContest;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -83,6 +84,8 @@ public final class ContestService implements Listener {
     // interval slots due before this never run
     private long notBefore = Long.MIN_VALUE;
     private long lastSave;
+    // the schedule settings in use, to tell whether a reload changed them
+    private String schedule = "";
     private long breakAnchor;
     private long breakIndex;
     private final Set<String> announced = new HashSet<>();
@@ -119,9 +122,14 @@ public final class ContestService implements Listener {
         if (lastSlotStart == Long.MIN_VALUE) {
             lastSlotStart = olderState(saved, now);
         }
+        long countdown = events.scheduled().stream().mapToLong(ContestEvent::countdownMillis).max().orElse(0);
+        if (lastSlotStart > now + settings.intervalMillis() + countdown) {
+            lastSlotStart = Long.MIN_VALUE;   // the server's clock was wrong when it was written
+        }
         // a slot that came due while the server restarted may start late; on a first start, nothing does
         this.notBefore = saved.getKeys(false).isEmpty() ? now : Long.MIN_VALUE;
         this.breakAnchor = now;
+        this.schedule = settings.scheduleKey();
         resume(now);
         this.ticker = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
     }
@@ -168,11 +176,28 @@ public final class ContestService implements Listener {
         finish(payOut, false);
     }
 
-    /** Settings changed: a slot whose time has passed under the new schedule doesn't start now. */
+    /** After a reload: a contest whose time has passed under a changed schedule doesn't start now. */
     public void reloaded() {
-        if (state == State.IDLE) {
-            notBefore = System.currentTimeMillis();
+        String changed = settings.scheduleKey();
+        if (changed.equals(schedule)) {
+            return;
         }
+        schedule = changed;
+        if (state == State.IDLE) {
+            long now = System.currentTimeMillis();
+            notBefore = now;
+            // break mode: at the soonest, a full countdown from now
+            breakAnchor = Math.max(breakAnchor, now - settings.breakMillis());
+        }
+    }
+
+    /** Whether it matters that a player placed this block: to a crop as configured now, or as this contest has it. */
+    public boolean tracksPlacement(Material block) {
+        if (crops.tracksPlacement(block)) {
+            return true;
+        }
+        CropType crop = contest == null ? null : contest.rules().cropOf(block);
+        return crop != null && crop.naturalOnly();
     }
 
     /** Stop for shutdown: a running contest is paid out or dropped per {@code contest.on-shutdown}. */
@@ -242,11 +267,7 @@ public final class ContestService implements Listener {
             if (left <= at && left > at - 1_500L && announced.add("cd:" + at)) {
                 lang.broadcast("contest-countdown", audience(contest.event()), "%event%", contest.event().displayName(),
                         "%crops%", cropNames(contest.crops()), "%time%", Durations.format(left));
-                for (Player player : Bukkit.getOnlinePlayers()) {
-                    if (audience(contest.event()).test(player)) {
-                        settings.playSound(player, "countdown");
-                    }
-                }
+                playCountdown(contest.event());
             }
         }
         float progress = contest.event().countdownMillis() <= 0 ? 0f
@@ -326,13 +347,26 @@ public final class ContestService implements Listener {
             run();
             return;
         }
+        boolean sound = false;
         for (long at : settings.countdownAnnouncements()) {
-            if (Math.abs(left - at) <= 1_500L) {
+            if (at >= left) {
                 announced.add("cd:" + at);   // said here, so the next tick doesn't say it again
+                sound |= at < left + 1_500L;
             }
+        }
+        if (sound) {
+            playCountdown(planned.event());
         }
         lang.broadcast("contest-countdown", audience(planned.event()), "%event%", planned.event().displayName(),
                 "%crops%", cropNames(planned.crops()), "%time%", Durations.format(left));
+    }
+
+    private void playCountdown(ContestEvent event) {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (audience(event).test(player)) {
+                settings.playSound(player, "countdown");
+            }
+        }
     }
 
     private Rules rules(List<String> cropIds) {

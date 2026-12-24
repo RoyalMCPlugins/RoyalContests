@@ -60,6 +60,7 @@ public final class RoyalContests extends JavaPlugin {
     private RegenZones regenZones;
     private Menus menus;
     private RewardService rewards;
+    private RunningContest running;
 
     @Override
     public void onEnable() {
@@ -90,17 +91,17 @@ public final class RoyalContests extends JavaPlugin {
         rewards.reportStuck();
         rewards.retryUnsaved();
         ContestDisplay display = new ContestDisplay(settings, lang);
+        this.running = new RunningContest(getDataFolder(), getLogger());
         this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards,
-                new RunningContest(getDataFolder(), getLogger(), database::onWorker), display,
-                profiles);
-        PlacedBlocks placed = new PlacedBlocks(this, crops);
+                running, display, profiles);
+        PlacedBlocks placed = new PlacedBlocks(this, contests::tracksPlacement);
         this.regenZones = new RegenZones(getLogger());
         regenZones.hook(getServer().getPluginManager());
         if (regenZones.active()) {
             getLogger().info("Hooked RoyalRegen: harvests in its zones "
                     + (settings.countRegenZones() ? "count" : "don't count") + " (scoring.count-regen-zones).");
         }
-        this.harvests = new HarvestListener(crops, placed, contests, regenZones);
+        this.harvests = new HarvestListener(placed, contests, regenZones);
         this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache, profiles);
 
         PluginManager plugins = getServer().getPluginManager();
@@ -218,6 +219,9 @@ public final class RoyalContests extends JavaPlugin {
         }
         if (contests != null) {
             contests.shutdown();
+        }
+        if (running != null) {
+            running.close();
         }
         if (cache != null) {
             cache.stop();

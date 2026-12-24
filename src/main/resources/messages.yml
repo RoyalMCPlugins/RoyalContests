@@ -82,7 +82,7 @@ admin-rewards-stuck-line: "&7#%id% &f%player% &8| &f%bracket% &8| %event%"
 admin-rewards-none-stuck: "&aNo rewards are stuck mid-claim."
 admin-rewards-restored: "&aReward #%id% can be claimed again."
 admin-rewards-paid: "&aReward #%id% is marked as given."
-admin-rewards-not-stuck: "&cReward #%id% isn't stuck mid-claim."
+admin-rewards-not-stuck: "&cReward #%id% isn't stuck mid-claim or lost."
 admin-rewards-error: "&cThe database didn't answer; see the console."
 # %event%
 admin-started: "&aStarting %event%&a."

@@ -4,7 +4,6 @@ import com.mystipixel.royalcontests.contest.Contest;
 import com.mystipixel.royalcontests.contest.ContestService;
 import com.mystipixel.royalcontests.contest.Participant;
 import com.mystipixel.royalcontests.contest.Rules;
-import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.crop.PlacedBlocks;
 import com.mystipixel.royalcontests.hook.RegenZones;
@@ -48,15 +47,13 @@ public final class HarvestListener implements Listener {
         }
     }
 
-    private final CropRegistry crops;
     private final PlacedBlocks placed;
     private final ContestService contests;
     private final RegenZones regenZones;
     private final Map<BlockKey, PendingDrops> pending = new HashMap<>();
 
-    public HarvestListener(CropRegistry crops, PlacedBlocks placed, ContestService contests,
+    public HarvestListener(PlacedBlocks placed, ContestService contests,
                            RegenZones regenZones) {
-        this.crops = crops;
         this.placed = placed;
         this.contests = contests;
         this.regenZones = regenZones;
@@ -66,7 +63,7 @@ public final class HarvestListener implements Listener {
     public void onBreak(BlockBreakEvent event) {
         Block block = event.getBlock();
         // Whatever happens next, this position no longer holds a placed block.
-        boolean wasPlaced = crops.tracksPlacement(block.getType()) && placed.unmark(block);
+        boolean wasPlaced = contests.tracksPlacement(block.getType()) && placed.unmark(block);
         Contest contest = contests.contest();
         if (contests.state() != ContestService.State.RUNNING || contest == null) {
             return;
