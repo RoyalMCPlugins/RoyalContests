@@ -84,6 +84,10 @@ public final class RoyalContests extends JavaPlugin {
         this.menus = new Menus(this, settings, lang, contests, crops, brackets, rewards, cache);
 
         PluginManager plugins = getServer().getPluginManager();
+        if (com.mystipixel.royalcontests.hook.ProfileSwitches.hook(this, plugins, getLogger(), contests::rebaseline)
+                && settings.scoring() == Settings.Scoring.PLACEHOLDER) {
+            getLogger().info("Hooked RoyalSkyblock: placeholder scores start a new baseline on a profile switch.");
+        }
         plugins.registerEvents(placed, this);
         plugins.registerEvents(harvests, this);
         plugins.registerEvents(cache, this);

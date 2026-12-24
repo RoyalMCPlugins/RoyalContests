@@ -11,7 +11,8 @@ public final class Participant {
     private final String name;
     private final String crop;
     private long score;
-    private long snapshot = Long.MIN_VALUE;
+    // the last placeholder reading, or Long.MIN_VALUE when the next one is a new baseline
+    private long last = Long.MIN_VALUE;
     private long secondStamp;
     private int breaksThisSecond;
 
@@ -45,18 +46,40 @@ public final class Participant {
         this.score = Math.max(0, score);
     }
 
-    /** The first valid placeholder reading, for placeholder scoring; {@code Long.MIN_VALUE} if not taken. */
-    public long snapshot() {
-        return snapshot;
+    /** Whether the next placeholder reading only sets a baseline, as the first one does. */
+    public boolean needsBaseline() {
+        return last == Long.MIN_VALUE;
     }
 
-    /** Apply a valid placeholder reading: the first one becomes the baseline, later ones set the score. */
-    public void reading(long value) {
-        if (snapshot == Long.MIN_VALUE) {
-            snapshot = value;
-        } else {
-            setScore(value - snapshot);
+    /**
+     * Forget the last reading, so the next one is a new baseline. For when the value behind the
+     * placeholder changes for another reason than farming: a profile switch swaps in another profile's
+     * collection, and a player who was away may have had it changed meanwhile.
+     */
+    public void rebaseline() {
+        last = Long.MIN_VALUE;
+    }
+
+    /**
+     * Apply a valid placeholder reading. The first one, and the first after {@link #rebaseline}, is the
+     * baseline; each later one adds what the value grew since the reading before. A value that went
+     * down adds nothing, and so does one that grew by more than {@code maxGain} at once (0 = no limit),
+     * which is a swapped-in collection rather than farming.
+     *
+     * @return false when a jump past {@code maxGain} was left out
+     */
+    public boolean reading(long value, long maxGain) {
+        long previous = last;
+        last = value;
+        if (previous == Long.MIN_VALUE || value <= previous) {
+            return true;
         }
+        long gain = value - previous;
+        if (maxGain > 0 && gain > maxGain) {
+            return false;
+        }
+        score += gain;
+        return true;
     }
 
     /** Count a break against the per-second limit; false (not scored) once the player is past it this second. */
