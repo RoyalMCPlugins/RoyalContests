@@ -136,11 +136,12 @@ public final class RoyalContests extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (contests != null) {
-            contests.shutdown();
-        }
+        // claims first: their put-backs then sit ahead of the results write in the database queue
         if (rewards != null) {
             rewards.shutdown();
+        }
+        if (contests != null) {
+            contests.shutdown();
         }
         if (cache != null) {
             cache.stop();

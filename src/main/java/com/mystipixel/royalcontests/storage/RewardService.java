@@ -43,6 +43,8 @@ public final class RewardService {
     private final Set<Integer> claiming = new HashSet<>();
     // claims sent to the database whose commands have not run yet; put back if the server stops first
     private final Map<Integer, UUID> inFlight = new HashMap<>();
+    // of those, the ones the database gave to this server; written on the database worker
+    private final Set<Integer> taken = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final UnsavedResults unsaved;
     private final SkyblockSave skyblock;
 
@@ -77,9 +79,22 @@ public final class RewardService {
         for (Placing placing : placings) {
             rows.add(new Database.Placing(placing.result(), reward(placing)));
         }
+        if (shuttingDown) {
+            // the server won't wait for retries: keep a copy first, and drop it once the database has it
+            File copy = unsaved.write(rows);
+            database.record(rows, brackets::rank, false, false).whenComplete((recorded, error) -> {
+                if (error == null && copy != null) {
+                    copy.delete();
+                } else if (error != null) {
+                    plugin.getLogger().severe("Contest " + rows.get(0).result().contestId() + " could not be saved"
+                            + " while the server stopped. " + (copy != null ? "Its results are kept in "
+                            + copy.getPath() + " and will be saved at the next start." : "Results: " + describe(rows)));
+                }
+            });
+            return;
+        }
         database.record(rows, brackets::rank).whenComplete((recorded, error) -> {
             if (error != null) {
-                // runs on the database worker, so it finishes before a shutdown closes the database
                 keepUnsaved(rows);
                 return;
             }
@@ -134,7 +149,7 @@ public final class RewardService {
             if (saved.placings().isEmpty()) {
                 continue;
             }
-            database.record(saved.placings(), brackets::rank, true).whenComplete((recorded, error) -> {
+            database.record(saved.placings(), brackets::rank, true, true).whenComplete((recorded, error) -> {
                 if (error != null) {
                     plugin.getLogger().severe("Unsaved contest results in " + saved.file().getPath()
                             + " still could not be saved; they stay there until the next start.");
@@ -173,10 +188,19 @@ public final class RewardService {
      * database are dropped once the plugin is disabled, and the queue runs these after them.
      */
     public void shutdown() {
-        for (Map.Entry<Integer, UUID> claim : inFlight.entrySet()) {
-            database.unclaim(claim.getKey(), claim.getValue());
-        }
+        Map<Integer, UUID> open = new HashMap<>(inFlight);
         inFlight.clear();
+        if (open.isEmpty()) {
+            return;
+        }
+        // after the claims already queued have answered: put back only those this server took
+        database.onWorker(() -> {
+            for (Map.Entry<Integer, UUID> claim : open.entrySet()) {
+                if (taken.remove(claim.getKey())) {
+                    database.unclaim(claim.getKey(), claim.getValue());
+                }
+            }
+        });
     }
 
     private PendingReward reward(Placing placing) {
@@ -248,8 +272,13 @@ public final class RewardService {
         }
         UUID owner = player.getUniqueId();
         inFlight.put(id, owner);
-        database.claim(id, owner).whenComplete((won, error) -> onMain(() -> {
+        database.claim(id, owner).whenComplete((won, error) -> {
+            if (error == null && Boolean.TRUE.equals(won)) {
+                taken.add(id);
+            }
+        }).whenComplete((won, error) -> onMain(() -> {
             inFlight.remove(id);
+            taken.remove(id);
             boolean ok = error == null && Boolean.TRUE.equals(won);
             if (!ok) {
                 claiming.remove(id);

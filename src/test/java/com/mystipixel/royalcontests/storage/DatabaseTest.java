@@ -110,7 +110,7 @@ class DatabaseTest {
     void aContestAlreadySavedIsNotSavedTwice() {
         List<Database.Placing> rows = List.of(placing("summer@2", player, "gold"));
         database.record(rows, id -> 0).join();
-        List<Database.Recorded> again = database.record(rows, id -> 0, true).join();
+        List<Database.Recorded> again = database.record(rows, id -> 0, true, true).join();
         assertEquals(-1, again.get(0).rewardId());
         assertEquals(1, database.pending(player).join().size(), "one reward, not two");
         assertEquals(1, database.stats(player).join().get(0).contests(), "stats counted once");
@@ -135,7 +135,7 @@ class DatabaseTest {
         assertEquals("&6Summer", reward.eventName());
         assertEquals(null, back.get(1).reward());
 
-        database.record(back, id -> 0, true).join();
+        database.record(back, id -> 0, true, true).join();
         assertEquals(1, database.pending(player).join().size());
     }
 }

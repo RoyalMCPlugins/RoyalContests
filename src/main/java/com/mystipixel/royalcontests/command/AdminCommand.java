@@ -138,7 +138,7 @@ public final class AdminCommand implements TabExecutor {
     private void rewards(CommandSender sender, String[] args) {
         String action = args.length < 2 ? "stuck" : args[1].toLowerCase(Locale.ROOT);
         if (action.equals("stuck")) {
-            database.stuck().whenComplete((stuck, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            database.stuck().whenComplete((stuck, error) -> onMain(() -> {
                 if (error != null) {
                     lang.send(sender, "admin-rewards-error");
                 } else if (stuck.isEmpty()) {
@@ -164,7 +164,7 @@ public final class AdminCommand implements TabExecutor {
             lang.sendPlain(sender, "admin-help");
             return;
         }
-        database.settleStuck(id, restore).whenComplete((done, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+        database.settleStuck(id, restore).whenComplete((done, error) -> onMain(() -> {
             if (error != null) {
                 lang.send(sender, "admin-rewards-error");
             } else if (!Boolean.TRUE.equals(done)) {
@@ -173,6 +173,12 @@ public final class AdminCommand implements TabExecutor {
                 lang.send(sender, restore ? "admin-rewards-restored" : "admin-rewards-paid", "%id%", String.valueOf(id));
             }
         }));
+    }
+
+    private void onMain(Runnable task) {
+        if (plugin.isEnabled()) {
+            Bukkit.getScheduler().runTask(plugin, task);
+        }
     }
 
     private void calendar(CommandSender sender) {

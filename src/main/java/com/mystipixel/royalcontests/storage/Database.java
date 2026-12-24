@@ -144,7 +144,7 @@ public final class Database {
      * Event and bracket display names hold colour codes, nine characters a letter for hex colours, so
      * VARCHAR(128) refused long ones and the whole contest's results with them. TEXT has no such limit.
      */
-    private void widenDisplayColumns(Connection c, Statement s) throws SQLException {
+    private void widenDisplayColumns(Connection c, Statement s) {
         try (PreparedStatement ps = c.prepareStatement("SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "
                 + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pending_rewards' "
                 + "AND COLUMN_NAME IN ('event_name', 'bracket_display')")) {
@@ -166,6 +166,12 @@ public final class Database {
             s.executeUpdate("ALTER TABLE pending_rewards " + String.join(", ", changes));
             logger.info("Widened pending_rewards." + String.join(" and pending_rewards.", narrow)
                     + " to TEXT, so long coloured names fit.");
+        } catch (SQLException failed) {
+            // a user without ALTER rights still runs as before; only very long names are refused
+            logger.warning("Could not widen pending_rewards.event_name and bracket_display to TEXT (" + failed.getMessage()
+                    + "). Event and bracket names over 128 characters, colour codes included, will fail to save"
+                    + " until you run: ALTER TABLE pending_rewards MODIFY event_name TEXT NOT NULL,"
+                    + " MODIFY bracket_display TEXT NOT NULL");
         }
     }
 
@@ -182,7 +188,10 @@ public final class Database {
         worker.shutdown();
         try {
             if (!worker.awaitTermination(10, TimeUnit.SECONDS)) {
-                logger.warning("Database work was still queued at shutdown and has been abandoned.");
+                worker.shutdownNow();
+                if (!worker.awaitTermination(5, TimeUnit.SECONDS)) {
+                    logger.warning("Database work was still queued at shutdown and has been abandoned.");
+                }
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -223,16 +232,18 @@ public final class Database {
      * @param bracketRank orders bracket ids, lower being better, to keep each player's best
      */
     public CompletableFuture<List<Recorded>> record(List<Placing> placings, ToIntFunction<String> bracketRank) {
-        return record(placings, bracketRank, false);
+        return record(placings, bracketRank, false, true);
     }
 
     /**
      * @param maybeSaved true when an earlier try may have landed (a re-import of saved results): if the
      *                   contest's results are already stored, nothing is written twice
+     * @param retry      false for one try only, as during a shutdown, which waits for the queue only so long
      */
     public CompletableFuture<List<Recorded>> record(List<Placing> placings, ToIntFunction<String> bracketRank,
-                                                    boolean maybeSaved) {
-        return CompletableFuture.supplyAsync(() -> recordWithRetries(placings, bracketRank, maybeSaved), worker);
+                                                    boolean maybeSaved, boolean retry) {
+        return CompletableFuture.supplyAsync(
+                () -> recordWithRetries(placings, bracketRank, maybeSaved, retry ? RECORD_RETRY_DELAYS.length : 1), worker);
     }
 
     /**
@@ -241,9 +252,9 @@ public final class Database {
      * Throws once every attempt failed; the caller keeps the placings.
      */
     private List<Recorded> recordWithRetries(List<Placing> placings, ToIntFunction<String> bracketRank,
-                                             boolean maybeSaved) {
+                                             boolean maybeSaved, int attempts) {
         SQLException last = null;
-        for (int attempt = 0; attempt < RECORD_RETRY_DELAYS.length; attempt++) {
+        for (int attempt = 0; attempt < attempts; attempt++) {
             if (RECORD_RETRY_DELAYS[attempt] > 0) {
                 try {
                     Thread.sleep(RECORD_RETRY_DELAYS[attempt]);
@@ -267,7 +278,7 @@ public final class Database {
             } catch (SQLException failed) {
                 last = failed;
                 logger.log(Level.WARNING, "Database: recording contest results failed (attempt "
-                        + (attempt + 1) + " of " + RECORD_RETRY_DELAYS.length + ")", failed);
+                        + (attempt + 1) + " of " + attempts + ")", failed);
             }
         }
         throw new IllegalStateException("recording contest results failed", last);
