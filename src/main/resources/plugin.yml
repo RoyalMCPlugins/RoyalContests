@@ -13,7 +13,7 @@ libraries:
 commands:
   royalcontests:
     description: Run farming contests (admin).
-    usage: /royalcontests <start|stop|cancel|status|calendar|reload>
+    usage: /royalcontests <start|stop|cancel|status|calendar|reload|rewards>
     permission: royalcontests.admin
     aliases: [jacobscontest, jc, rc]
   contests:

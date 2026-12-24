@@ -57,6 +57,10 @@ reward-claimed: "&aClaimed %bracket% &afrom %event%&a."
 reward-failed: "&cThat reward couldn't be given right now. It's still waiting for you; please tell staff."
 # %bracket% %event%  (nothing could be given and the reward stays claimed; staff can see why in the log)
 reward-failed-lost: "&cThat reward couldn't be given. Please tell staff."
+# The database refused a finished contest's results. They are kept in unsaved-results/ and saved at
+# the next start (first line), or only in the console log if that file couldn't be written either.
+results-not-saved: "&cYour contest result couldn't be saved yet. It's kept safe and will be saved after the next restart."
+results-not-saved-lost: "&cYour contest result couldn't be saved. Please tell staff; the console has the details."
 # %bracket% %event%  (some of the reward's commands failed; staff can see which in the log)
 reward-partly-failed: "&ePart of that reward couldn't be given. Please tell staff."
 # %count%
@@ -67,7 +71,14 @@ leaderboard-empty: "&7No scores yet."
 leaderboard-nobody: "-"
 
 # Admin
-admin-help: "&e/royalcontests &fstart [event] [now] &7· &fstop &7· &fcancel &7· &fstatus &7· &fcalendar &7· &freload"
+admin-help: "&e/royalcontests &fstart [event] [now] &7· &fstop &7· &fcancel &7· &fstatus &7· &fcalendar &7· &freload &7· &frewards stuck|restore <id>|paid <id>"
+# Rewards a crash cut off mid-claim. %id% %player% %bracket% %event%
+admin-rewards-stuck-line: "&7#%id% &f%player% &8| &f%bracket% &8| %event%"
+admin-rewards-none-stuck: "&aNo rewards are stuck mid-claim."
+admin-rewards-restored: "&aReward #%id% can be claimed again."
+admin-rewards-paid: "&aReward #%id% is marked as given."
+admin-rewards-not-stuck: "&cReward #%id% isn't stuck mid-claim."
+admin-rewards-error: "&cThe database didn't answer; see the console."
 # %event%
 admin-started: "&aStarting %event%&a."
 admin-already-running: "&cA contest is already counting down or running."

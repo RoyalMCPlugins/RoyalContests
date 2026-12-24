@@ -55,6 +55,11 @@ public final class CropRegistry {
                 continue;
             }
             String key = id.toLowerCase(Locale.ROOT);
+            if (key.length() > com.mystipixel.royalcontests.storage.Database.MAX_EVENT_OR_CROP_ID) {
+                logger.warning("crops." + id + ": the id is longer than "
+                        + com.mystipixel.royalcontests.storage.Database.MAX_EVENT_OR_CROP_ID
+                        + " characters, which MySQL storage can't hold; its results would be refused. Shorten it.");
+            }
             Set<Material> blocks = materials(c.getStringList("blocks"), "crops." + id + ".blocks");
             if (blocks.isEmpty()) {
                 logger.warning("crops." + id + " has no valid blocks; skipped.");

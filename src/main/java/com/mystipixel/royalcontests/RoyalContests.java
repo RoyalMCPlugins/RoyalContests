@@ -71,6 +71,8 @@ public final class RoyalContests extends JavaPlugin {
 
         this.cache = new StatsCache(this, settings, crops);
         this.rewards = new RewardService(this, database, settings, lang, brackets, cache);
+        rewards.reportStuck();
+        rewards.retryUnsaved();
         ContestDisplay display = new ContestDisplay(settings, lang);
         this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards, display);
         PlacedBlocks placed = new PlacedBlocks(this, crops);
@@ -90,7 +92,7 @@ public final class RoyalContests extends JavaPlugin {
         plugins.registerEvents(contests, this);
         plugins.registerEvents(new Menu.Clicks(), this);
 
-        command("royalcontests", new AdminCommand(lang, contests, events, crops, this::reloadAll));
+        command("royalcontests", new AdminCommand(lang, contests, events, crops, rewards.database(), this, this::reloadAll));
         command("contests", new PlayerCommand(lang, menus));
 
         if (Papi.available()) {
@@ -134,6 +136,10 @@ public final class RoyalContests extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        // claims first: their put-backs then sit ahead of the results write in the database queue
+        if (rewards != null) {
+            rewards.shutdown();
+        }
         if (contests != null) {
             contests.shutdown();
         }

@@ -37,6 +37,22 @@ import java.util.logging.Logger;
  */
 public final class Database {
 
+    /** {@code pending_rewards.claimed}: waiting to be claimed. */
+    public static final int UNCLAIMED = 0;
+    /** {@code pending_rewards.claimed}: claimed and paid. */
+    public static final int CLAIMED = 1;
+    /**
+     * {@code pending_rewards.claimed}: taken for a claim whose commands have not run yet. A clean claim
+     * leaves this state within a tick; a row still here after a restart was cut off mid-claim.
+     */
+    public static final int PAYING = 2;
+    /** Longest id the MySQL columns hold: brackets, then events and crops. */
+    public static final int MAX_BRACKET_ID = 32;
+    public static final int MAX_EVENT_OR_CROP_ID = 64;
+
+    // a failed results write is tried this many times, waiting this long before each retry
+    private static final long[] RECORD_RETRY_DELAYS = {0L, 1_000L, 3_000L};
+
     private final Plugin plugin;
     private final Logger logger;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
@@ -119,7 +135,43 @@ public final class Database {
                 createIndexQuietly(s, "CREATE INDEX idx_results_uuid_time ON contest_results(uuid, finished_at)");
                 createIndexQuietly(s, "CREATE INDEX idx_stats_crop_best ON player_stats(crop, personal_best)");
                 createIndexQuietly(s, "DROP INDEX idx_results_uuid ON contest_results");
+                widenDisplayColumns(c, s);
             }
+        }
+    }
+
+    /**
+     * Event and bracket display names hold colour codes, nine characters a letter for hex colours, so
+     * VARCHAR(128) refused long ones and the whole contest's results with them. TEXT has no such limit.
+     */
+    private void widenDisplayColumns(Connection c, Statement s) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "
+                + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pending_rewards' "
+                + "AND COLUMN_NAME IN ('event_name', 'bracket_display')")) {
+            List<String> narrow = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (!rs.getString("DATA_TYPE").toLowerCase(java.util.Locale.ROOT).endsWith("text")) {
+                        narrow.add(rs.getString("COLUMN_NAME"));
+                    }
+                }
+            }
+            if (narrow.isEmpty()) {
+                return;
+            }
+            List<String> changes = new ArrayList<>();
+            for (String column : narrow) {
+                changes.add("MODIFY " + column + " TEXT NOT NULL");
+            }
+            s.executeUpdate("ALTER TABLE pending_rewards " + String.join(", ", changes));
+            logger.info("Widened pending_rewards." + String.join(" and pending_rewards.", narrow)
+                    + " to TEXT, so long coloured names fit.");
+        } catch (SQLException failed) {
+            // a user without ALTER rights still runs as before; only very long names are refused
+            logger.warning("Could not widen pending_rewards.event_name and bracket_display to TEXT (" + failed.getMessage()
+                    + "). Event and bracket names over 128 characters, colour codes included, will fail to save"
+                    + " until you run: ALTER TABLE pending_rewards MODIFY event_name TEXT NOT NULL,"
+                    + " MODIFY bracket_display TEXT NOT NULL");
         }
     }
 
@@ -136,7 +188,10 @@ public final class Database {
         worker.shutdown();
         try {
             if (!worker.awaitTermination(10, TimeUnit.SECONDS)) {
-                logger.warning("Database work was still queued at shutdown and has been abandoned.");
+                worker.shutdownNow();
+                if (!worker.awaitTermination(5, TimeUnit.SECONDS)) {
+                    logger.warning("Database work was still queued at shutdown and has been abandoned.");
+                }
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -177,22 +232,95 @@ public final class Database {
      * @param bracketRank orders bracket ids, lower being better, to keep each player's best
      */
     public CompletableFuture<List<Recorded>> record(List<Placing> placings, ToIntFunction<String> bracketRank) {
-        return submit("recording contest results", c -> {
-            List<Recorded> out = new ArrayList<>(placings.size());
-            c.setAutoCommit(false);
-            try {
-                for (Placing placing : placings) {
-                    out.add(record(c, placing.result(), placing.reward(), bracketRank));
+        return record(placings, bracketRank, false, true);
+    }
+
+    /**
+     * @param maybeSaved true when an earlier try may have landed (a re-import of saved results): if the
+     *                   contest's results are already stored, nothing is written twice
+     * @param retry      false for one try only, as during a shutdown, which waits for the queue only so long
+     */
+    public CompletableFuture<List<Recorded>> record(List<Placing> placings, ToIntFunction<String> bracketRank,
+                                                    boolean maybeSaved, boolean retry) {
+        return CompletableFuture.supplyAsync(
+                () -> recordWithRetries(placings, bracketRank, maybeSaved, retry ? RECORD_RETRY_DELAYS.length : 1), worker);
+    }
+
+    /**
+     * Try the results transaction a few times, on the worker. Waiting here holds up other database
+     * work for a few seconds, which is better than losing a contest to a connection that dropped once.
+     * Throws once every attempt failed; the caller keeps the placings.
+     */
+    private List<Recorded> recordWithRetries(List<Placing> placings, ToIntFunction<String> bracketRank,
+                                             boolean maybeSaved, int attempts) {
+        SQLException last = null;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            if (RECORD_RETRY_DELAYS[attempt] > 0) {
+                try {
+                    Thread.sleep(RECORD_RETRY_DELAYS[attempt]);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
-                c.commit();
-            } catch (SQLException | RuntimeException failed) {
-                c.rollback();
-                throw failed;
-            } finally {
-                c.setAutoCommit(true);
             }
-            return out;
-        });
+            try (Connection c = pool.getConnection()) {
+                // a commit whose reply was lost looks like a failure; never write a contest twice
+                if ((maybeSaved || attempt > 0) && alreadyRecorded(c, placings)) {
+                    logger.info("Contest " + placings.get(0).result().contestId()
+                            + " was already saved; not saving it again.");
+                    List<Recorded> none = new ArrayList<>(placings.size());
+                    for (int i = 0; i < placings.size(); i++) {
+                        none.add(new Recorded(false, -1));
+                    }
+                    return none;
+                }
+                return recordOnce(c, placings, bracketRank);
+            } catch (SQLException failed) {
+                last = failed;
+                logger.log(Level.WARNING, "Database: recording contest results failed (attempt "
+                        + (attempt + 1) + " of " + attempts + ")", failed);
+            }
+        }
+        throw new IllegalStateException("recording contest results failed", last);
+    }
+
+    private static boolean alreadyRecorded(Connection c, List<Placing> placings) throws SQLException {
+        if (placings.isEmpty()) {
+            return false;
+        }
+        Result first = placings.get(0).result();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM contest_results WHERE contest_id = ? AND uuid = ? AND crop = ?")) {
+            ps.setString(1, first.contestId());
+            ps.setString(2, first.player().toString());
+            ps.setString(3, first.crop());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private List<Recorded> recordOnce(Connection c, List<Placing> placings, ToIntFunction<String> bracketRank)
+            throws SQLException {
+        List<Recorded> out = new ArrayList<>(placings.size());
+        c.setAutoCommit(false);
+        try {
+            for (Placing placing : placings) {
+                out.add(record(c, placing.result(), placing.reward(), bracketRank));
+            }
+            c.commit();
+        } catch (SQLException | RuntimeException failed) {
+            c.rollback();
+            throw failed;
+        } finally {
+            c.setAutoCommit(true);
+        }
+        return out;
+    }
+
+    /** Run a task on the database worker, after everything already queued. */
+    public CompletableFuture<Void> onWorker(Runnable task) {
+        return CompletableFuture.runAsync(task, worker);
     }
 
     private Recorded record(Connection c, Result result, PendingReward reward, ToIntFunction<String> bracketRank)
@@ -356,27 +484,68 @@ public final class Database {
     }
 
     /**
-     * Mark a reward claimed, if it is still unclaimed and belongs to this player. Returns true only for
-     * the one call that flipped it; this atomic update is the whole defence against double-claiming.
+     * Take a reward for a claim, if it is still unclaimed and belongs to this player: it moves to
+     * {@link #PAYING} until {@link #paid} or {@link #unclaim}. Returns true only for the one call that
+     * took it; this atomic update is the whole defence against double-claiming.
      */
     public CompletableFuture<Boolean> claim(int id, UUID player) {
-        return submit("claiming a reward", c -> {
+        return move("claiming a reward", id, player, UNCLAIMED, PAYING);
+    }
+
+    /** A taken reward's commands have run: it is claimed for good. True if it was being paid. */
+    public CompletableFuture<Boolean> paid(int id, UUID player) {
+        return move("finishing a claim", id, player, PAYING, CLAIMED);
+    }
+
+    /** Put a taken reward back, when its commands did not run. True if it was being paid. */
+    public CompletableFuture<Boolean> unclaim(int id, UUID player) {
+        return move("putting back a reward", id, player, PAYING, UNCLAIMED);
+    }
+
+    private CompletableFuture<Boolean> move(String what, int id, UUID player, int from, int to) {
+        return submit(what, c -> {
             try (PreparedStatement ps = c.prepareStatement(
-                    "UPDATE pending_rewards SET claimed = 1 WHERE id = ? AND uuid = ? AND claimed = 0")) {
-                ps.setInt(1, id);
-                ps.setString(2, player.toString());
+                    "UPDATE pending_rewards SET claimed = ? WHERE id = ? AND uuid = ? AND claimed = ?")) {
+                ps.setInt(1, to);
+                ps.setInt(2, id);
+                ps.setString(3, player.toString());
+                ps.setInt(4, from);
                 return ps.executeUpdate() == 1;
             }
         });
     }
 
-    /** Put a claimed reward back, when none of its commands could run. True if it was claimed. */
-    public CompletableFuture<Boolean> unclaim(int id, UUID player) {
-        return submit("putting back a reward", c -> {
+    /** A reward cut off mid-claim by a crash: staff decide whether it was paid. */
+    public record StuckReward(int id, UUID player, String playerName, String bracket, String eventName, long timestamp) {
+    }
+
+    /** Rewards left in {@link #PAYING}, oldest first. */
+    public CompletableFuture<List<StuckReward>> stuck() {
+        return submit("listing stuck rewards", c -> {
+            List<StuckReward> out = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT id, uuid, player_name, bracket, event_name, "
+                    + "timestamp FROM pending_rewards WHERE claimed = ? ORDER BY id")) {
+                ps.setInt(1, PAYING);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new StuckReward(rs.getInt("id"), UUID.fromString(rs.getString("uuid")),
+                                rs.getString("player_name"), rs.getString("bracket"), rs.getString("event_name"),
+                                rs.getLong("timestamp")));
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    /** Settle a stuck reward by staff: back to claimable, or marked paid. True if it was stuck. */
+    public CompletableFuture<Boolean> settleStuck(int id, boolean giveBack) {
+        return submit("settling a stuck reward", c -> {
             try (PreparedStatement ps = c.prepareStatement(
-                    "UPDATE pending_rewards SET claimed = 0 WHERE id = ? AND uuid = ? AND claimed = 1")) {
-                ps.setInt(1, id);
-                ps.setString(2, player.toString());
+                    "UPDATE pending_rewards SET claimed = ? WHERE id = ? AND claimed = ?")) {
+                ps.setInt(1, giveBack ? UNCLAIMED : CLAIMED);
+                ps.setInt(2, id);
+                ps.setInt(3, PAYING);
                 return ps.executeUpdate() == 1;
             }
         });
