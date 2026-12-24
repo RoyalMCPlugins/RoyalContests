@@ -98,7 +98,7 @@ public final class MedalService {
             boolean ok = take.taken;
             if (ok && (Bukkit.getPlayer(player) == null || !Objects.equals(profile, profiles.active(player)))) {
                 ok = false;
-                database.changeMedals(player, profile, price);
+                database.refund(() -> List.of(new Database.MedalChange(player, profile, price)));
             }
             cache.invalidate(player);
             take.done.complete(ok);

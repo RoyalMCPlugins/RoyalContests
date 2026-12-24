@@ -388,4 +388,29 @@ class DatabaseTest {
         assertFalse(database.settleStuck(id, false).join());
         assertEquals(new Medals(2, 0, 1), database.medals(player).join().get(null));
     }
+
+    @Test
+    void whatStaffSettleFollowsItsProfileToo() {
+        UUID coop = UUID.randomUUID();
+        UUID solo = UUID.randomUUID();
+        Result result = placing("summer@1", player, "gold").result();
+        PendingReward reward = new PendingReward(-1, player, "Steve", "x", "wheat", 1, 1, "gold", "Gold", 1, 1,
+                List.of(new Medals(1, 0, 0).action()), 1_000L, coop);
+        Database.Placing placing = new Database.Placing(result, reward);
+        int paid = database.record(List.of(placing), i -> 0).join().get(0).rewardId();
+        int given = database.record(List.of(placing), i -> 0).join().get(0).rewardId();
+        database.claim(paid, player).join();
+        database.claim(given, player).join();
+        database.moveRewards(player, coop, player, solo).join();
+        assertTrue(database.settleStuck(paid, false).join());
+        assertEquals(Map.of(solo, new Medals(1, 0, 0)), database.medals(player).join());
+
+        database.loseRewards(player, solo).join();
+        assertTrue(database.settleStuck(given, true).join());
+        assertEquals(null, database.pending(player).join().get(0).profile(), "claimable, as staff were told");
+        assertTrue(database.reissue(paid).join() > 0);
+        assertEquals(2, database.pending(player).join().size());
+        database.refund(() -> List.of(new Database.MedalChange(player, coop, new Medals(5, 0, 0))));
+        assertEquals(Map.of(solo, new Medals(1, 0, 0)), database.medals(player).join(), "gone with the profile");
+    }
 }

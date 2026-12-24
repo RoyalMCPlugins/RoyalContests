@@ -62,6 +62,8 @@ public final class Database {
     public static final int MAX_BRACKET_ID = 32;
     public static final int MAX_EVENT_OR_CROP_ID = 64;
 
+    /** SQLState of a transaction MySQL gave up for another one. */
+    private static final String DEADLOCK = "40001";
     // a failed results write is tried this many times, waiting this long before each retry
     private static final long[] RECORD_RETRY_DELAYS = {0L, 1_000L, 3_000L};
 
@@ -356,6 +358,19 @@ public final class Database {
 
     /** All of it or nothing. {@link Undone} takes it all back without being an error. */
     private static <T> T transaction(Connection c, Work<T> work) throws SQLException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return transactionOnce(c, work);
+            } catch (SQLException failed) {
+                // MySQL undid it in favour of another server's; it is meant to be run again
+                if (attempt == 3 || !DEADLOCK.equals(failed.getSQLState())) {
+                    throw failed;
+                }
+            }
+        }
+    }
+
+    private static <T> T transactionOnce(Connection c, Work<T> work) throws SQLException {
         c.setAutoCommit(false);
         try {
             T out = work.run();
@@ -809,35 +824,78 @@ public final class Database {
         });
     }
 
-    // an unclaimed reward goes where the rest of its profile's things went
-    private static void followMoves(Connection c, int id) throws SQLException {
+    /** Whose something is; {@code lost} when it went with its profile. */
+    private record Owner(UUID player, UUID profile, boolean lost) {
+    }
+
+    /** Where a player's things on a profile are now. */
+    private static Owner ownerNow(Connection c, UUID player, UUID profile) throws SQLException {
+        Owner owner = new Owner(player, profile, false);
         // each step leads to a profile that was in use later; the limit only guards against damaged data
-        for (int step = 0; step < 20; step++) {
-            String toPlayer;
-            String to;
-            try (PreparedStatement ps = c.prepareStatement("SELECT m.to_uuid, m.to_profile FROM pending_rewards r "
-                    + "JOIN profile_moves m ON m.uuid = r.uuid AND m.profile = r.profile WHERE r.id = ? AND r.claimed = ?")) {
-                ps.setInt(1, id);
-                ps.setInt(2, UNCLAIMED);
+        for (int step = 0; step < 20 && owner.profile() != null; step++) {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT to_uuid, to_profile FROM profile_moves WHERE uuid = ? AND profile = ?")) {
+                ps.setString(1, owner.player().toString());
+                ps.setString(2, owner.profile().toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
-                        return;
+                        return owner;
                     }
-                    toPlayer = rs.getString("to_uuid");
-                    to = rs.getString("to_profile");
+                    UUID to = uuid(rs.getString("to_profile"));
+                    if (to == null) {
+                        return new Owner(owner.player(), owner.profile(), true);
+                    }
+                    owner = new Owner(uuid(rs.getString("to_uuid")), to, false);
                 }
             }
-            try (PreparedStatement ps = c.prepareStatement(to == null
-                    ? "UPDATE pending_rewards SET claimed = " + LOST + " WHERE id = ?"
-                    : "UPDATE pending_rewards SET uuid = ?, profile = ? WHERE id = ?")) {
-                int i = 1;
-                if (to != null) {
-                    ps.setString(i++, toPlayer);
-                    ps.setString(i++, to);
+        }
+        return owner;
+    }
+
+    // an unclaimed reward goes where the rest of its profile's things went
+    private static void followMoves(Connection c, int id) throws SQLException {
+        Owner named;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT uuid, profile FROM pending_rewards WHERE id = ? AND claimed = ?")) {
+            ps.setInt(1, id);
+            ps.setInt(2, UNCLAIMED);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return;
                 }
-                ps.setInt(i, id);
-                ps.executeUpdate();
+                named = new Owner(uuid(rs.getString("uuid")), uuid(rs.getString("profile")), false);
             }
+        }
+        Owner now = ownerNow(c, named.player(), named.profile());
+        if (now.equals(named)) {
+            return;
+        }
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE pending_rewards SET uuid = ?, profile = ?, claimed = ? WHERE id = ?")) {
+            ps.setString(1, now.player().toString());
+            ps.setString(2, now.profile().toString());
+            ps.setInt(3, now.lost() ? LOST : UNCLAIMED);
+            ps.setInt(4, id);
+            ps.executeUpdate();
+        }
+    }
+
+    // staff gave it back knowingly: with its profile gone, it can be claimed on any
+    private static void freeIfLost(Connection c, int id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE pending_rewards SET claimed = ?, profile = NULL WHERE id = ? AND claimed = ?")) {
+            ps.setInt(1, UNCLAIMED);
+            ps.setInt(2, id);
+            ps.setInt(3, LOST);
+            ps.executeUpdate();
+        }
+    }
+
+    // medals owed for something that began on a profile which may have been left since
+    private void addMedals(Connection c, UUID player, UUID profile, Medals medals) throws SQLException {
+        Owner now = ownerNow(c, player, profile);
+        if (!now.lost()) {
+            changeMedals(c, now.player(), now.profile(), medals);
         }
     }
 
@@ -925,7 +983,7 @@ public final class Database {
     public void refund(Supplier<List<MedalChange>> owed) {
         submit("giving medals back", c -> {
             for (MedalChange change : owed.get()) {
-                changeMedals(c, change.player(), change.profile(), change.by());
+                addMedals(c, change.player(), change.profile(), change.by());
             }
             return null;
         });
@@ -1013,6 +1071,7 @@ public final class Database {
                     fresh = keys.next() ? keys.getInt(1) : -1;
                 }
                 followMoves(c, fresh);
+                freeIfLost(c, fresh);
                 return fresh;
             }
         });
@@ -1052,8 +1111,9 @@ public final class Database {
             }
             if (giveBack) {
                 followMoves(c, id);
+                freeIfLost(c, id);
             } else if (!medals.isNone()) {
-                changeMedals(c, player, profile, medals);
+                addMedals(c, player, profile, medals);
             }
             return true;
         }));
