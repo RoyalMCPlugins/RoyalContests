@@ -54,7 +54,7 @@ class SlotsTest {
         assertEquals(5, thirds.seed(slot), "the schedule's own contest is the one it was without extras");
         slot = thirds.next(hour, NONE, hour + 10 * MIN, s -> 10 * MIN);
         assertEquals(hour + 20 * MIN, thirds.startOf(slot));
-        assertEquals(5_001, thirds.seed(slot));
+        assertEquals(5 * 1_009 + 1, thirds.seed(slot));
         slot = thirds.next(hour + 40 * MIN, NONE, hour + 50 * MIN, s -> 10 * MIN);
         assertEquals(6, thirds.seed(slot));
     }

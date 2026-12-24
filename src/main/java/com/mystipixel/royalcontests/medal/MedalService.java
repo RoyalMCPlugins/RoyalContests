@@ -10,7 +10,10 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +24,8 @@ import java.util.concurrent.CompletableFuture;
  */
 public final class MedalService {
 
+    private static final long CLICK_TICKS = 10L;
+
     private final Plugin plugin;
     private final Database database;
     private final StatsCache cache;
@@ -29,6 +34,7 @@ public final class MedalService {
     private final Lang lang;
     // players with a purchase on its way, so a double-click buys once
     private final Set<UUID> buying = new HashSet<>();
+    private final List<Take> open = new ArrayList<>();
 
     public MedalService(Plugin plugin, Database database, StatsCache cache, SkyblockProfiles profiles,
                         RewardService rewards, Lang lang) {
@@ -63,26 +69,70 @@ public final class MedalService {
         return cache.medals(player);
     }
 
+    /** A price on its way out of the database; the caller has not been told yet. */
+    private static final class Take {
+        private final UUID player;
+        private final UUID profile;
+        private final Medals price;
+        private final CompletableFuture<Boolean> done = new CompletableFuture<>();
+        private volatile boolean taken;
+
+        Take(UUID player, UUID profile, Medals price) {
+            this.player = player;
+            this.profile = profile;
+            this.price = price;
+        }
+    }
+
+    /** Take a price. When the player has left or changed profile by the time it is taken, it goes back. */
     public CompletableFuture<Boolean> take(UUID player, Medals price) {
-        return change(player, price.negated());
+        UUID profile = profiles.active(player);
+        if (cannotChange(player, profile)) {
+            return CompletableFuture.completedFuture(false);
+        }
+        Take take = new Take(player, profile, price);
+        open.add(take);
+        database.changeMedals(player, profile, price.negated()).whenComplete((changed, error) ->
+                take.taken = error == null && Boolean.TRUE.equals(changed)).whenComplete((changed, error) -> onMain(() -> {
+            open.remove(take);
+            boolean ok = take.taken;
+            if (ok && (Bukkit.getPlayer(player) == null || !Objects.equals(profile, profiles.active(player)))) {
+                ok = false;
+                database.changeMedals(player, profile, price);
+            }
+            cache.invalidate(player);
+            take.done.complete(ok);
+        }));
+        return take.done;
     }
 
     public CompletableFuture<Boolean> give(UUID player, Medals prize) {
-        return change(player, prize);
-    }
-
-    private CompletableFuture<Boolean> change(UUID player, Medals by) {
-        CompletableFuture<Boolean> done = new CompletableFuture<>();
         UUID profile = profiles.active(player);
-        if (Bukkit.getPlayer(player) == null || profile == null && profiles.present()) {
-            done.complete(false);
-            return done;
+        if (cannotChange(player, profile)) {
+            return CompletableFuture.completedFuture(false);
         }
-        database.changeMedals(player, profile, by).whenComplete((changed, error) -> onMain(() -> {
+        CompletableFuture<Boolean> done = new CompletableFuture<>();
+        database.changeMedals(player, profile, prize).whenComplete((changed, error) -> onMain(() -> {
             cache.invalidate(player);
             done.complete(error == null && Boolean.TRUE.equals(changed));
         }));
         return done;
+    }
+
+    private boolean cannotChange(UUID player, UUID profile) {
+        return Bukkit.getPlayer(player) == null || profile == null && profiles.present();
+    }
+
+    /** Give back prices whose buyers will never hear that they were taken. Before the database closes. */
+    public void shutdown() {
+        List<Take> unanswered = List.copyOf(open);
+        open.clear();
+        if (unanswered.isEmpty()) {
+            return;
+        }
+        database.refund(() -> unanswered.stream().filter(take -> take.taken)
+                .map(take -> new Database.MedalChange(take.player, take.profile, take.price)).toList());
+        unanswered.forEach(take -> take.done.complete(false));
     }
 
     /**
@@ -97,7 +147,8 @@ public final class MedalService {
         }
         PendingReward purchase = rewards.purchase(player, item, profile);
         database.buy(purchase, item.id(), item.price(), item.limit()).whenComplete((bought, error) -> onMain(() -> {
-            buying.remove(id);
+            // the second click of a double-click can come after the answer
+            Bukkit.getScheduler().runTaskLater(plugin, () -> buying.remove(id), CLICK_TICKS);
             cache.invalidate(id);
             if (error != null) {
                 lang.send(player, "shop-error");

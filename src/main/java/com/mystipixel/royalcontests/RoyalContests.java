@@ -66,6 +66,7 @@ public final class RoyalContests extends JavaPlugin {
     private RegenZones regenZones;
     private Menus menus;
     private RewardService rewards;
+    private MedalService medals;
     private RunningContest running;
 
     @Override
@@ -95,7 +96,7 @@ public final class RoyalContests extends JavaPlugin {
         SkyblockProfiles profiles = new SkyblockProfiles(getLogger());
         this.cache = new StatsCache(this, settings, crops, profiles);
         this.rewards = new RewardService(this, database, settings, lang, brackets, cache, profiles);
-        MedalService medals = new MedalService(this, database, cache, profiles, rewards, lang);
+        this.medals = new MedalService(this, database, cache, profiles, rewards, lang);
         rewards.reportStuck();
         rewards.retryUnsaved();
         ContestDisplay display = new ContestDisplay(settings, lang);
@@ -119,6 +120,7 @@ public final class RoyalContests extends JavaPlugin {
             @Override
             public void switched(UUID player) {
                 contests.rebaseline(player);
+                rewards.arrived(player);
             }
 
             @Override
@@ -169,7 +171,8 @@ public final class RoyalContests extends JavaPlugin {
 
     private void pruneHistory() {
         int days = settings.historyDays();
-        if (days > 0) {
+        // the stored results are how a file that is saved again is recognised
+        if (days > 0 && !rewards.hasUnsaved()) {
             database.pruneHistory(System.currentTimeMillis() - days * 86_400_000L).thenAccept(count -> {
                 if (count > 0) {
                     getLogger().info("Dropped " + count + " contest results older than " + days + " days (history.keep-days).");
@@ -244,6 +247,9 @@ public final class RoyalContests extends JavaPlugin {
         // claims first: their put-backs then sit ahead of the results write in the database queue
         if (rewards != null) {
             rewards.shutdown();
+        }
+        if (medals != null) {
+            medals.shutdown();
         }
         if (contests != null) {
             contests.shutdown();

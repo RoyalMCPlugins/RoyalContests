@@ -17,6 +17,7 @@ public final class MayorPerks {
     private static final double MOST = 10;
 
     private final MayorsModifiers mayors;
+    private boolean known;
     private int frequency = 1;
     private Boost boost = Boost.NONE;
 
@@ -24,12 +25,17 @@ public final class MayorPerks {
         this.mayors = new MayorsModifiers(logger);
     }
 
-    /** Ask RoyalMayors again. True when the number of contests changed. */
+    /**
+     * Ask RoyalMayors again. True when the number of contests changed while players were waiting; not for the
+     * first answer after a start, when the perk may have been there all along.
+     */
     public boolean refresh() {
         int before = frequency;
+        boolean first = !known && mayors.isActive();
+        known |= first;
         frequency = (int) Math.round(read(FREQUENCY));
         boost = new Boost(read(BRACKETS), read(MEDALS));
-        return frequency != before;
+        return frequency != before && !first;
     }
 
     private double read(String key) {

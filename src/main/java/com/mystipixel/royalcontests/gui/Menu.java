@@ -4,6 +4,7 @@ import com.mystipixel.royalcontests.config.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.inventory.Inventory;
@@ -77,7 +78,8 @@ public final class Menu implements InventoryHolder {
                 return;
             }
             event.setCancelled(true);
-            if (event.getClickedInventory() != menu.inventory || !(event.getWhoClicked() instanceof Player player)) {
+            if (event.getClick() == ClickType.DOUBLE_CLICK
+                    || event.getClickedInventory() != menu.inventory || !(event.getWhoClicked() instanceof Player player)) {
                 return;
             }
             Consumer<Player> action = menu.actions.get(event.getSlot());

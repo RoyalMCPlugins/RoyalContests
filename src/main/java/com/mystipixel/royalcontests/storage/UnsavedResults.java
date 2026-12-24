@@ -78,6 +78,11 @@ public final class UnsavedResults {
         }
     }
 
+    public boolean any() {
+        String[] files = folder.list((dir, name) -> name.endsWith(".yml"));
+        return files != null && files.length > 0;
+    }
+
     /** Every waiting file, oldest first. Files that can't be read are logged and left in place. */
     public List<Saved> readAll() {
         File[] files = folder.listFiles((dir, name) -> name.endsWith(".yml"));

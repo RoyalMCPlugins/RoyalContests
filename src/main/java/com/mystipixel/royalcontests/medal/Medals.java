@@ -11,10 +11,53 @@ public record Medals(int gold, int silver, int bronze) {
 
     public static final Medals NONE = new Medals(0, 0, 0);
 
-    /** From a section with {@code gold}, {@code silver} and {@code bronze}, each optional; null is none. */
-    public static Medals read(ConfigurationSection section) {
-        return section == null ? NONE : new Medals(Math.max(0, section.getInt("gold")),
-                Math.max(0, section.getInt("silver")), Math.max(0, section.getInt("bronze")));
+    private static final List<String> NAMES = List.of("gold", "silver", "bronze");
+    private static final String ACTION = "[medals] ";
+
+    /**
+     * From a section with {@code gold}, {@code silver} and {@code bronze}, each optional; a missing section
+     * is none.
+     *
+     * @throws IllegalArgumentException for a misspelt medal or an amount that isn't a whole number, so that a
+     *                                  typo never makes something cheaper than it was meant to be
+     */
+    public static Medals read(ConfigurationSection parent, String key) {
+        if (!parent.contains(key)) {
+            return NONE;
+        }
+        ConfigurationSection section = parent.getConfigurationSection(key);
+        if (section == null) {
+            throw new IllegalArgumentException(key + " needs gold, silver or bronze below it");
+        }
+        for (String name : section.getKeys(false)) {
+            if (!NAMES.contains(name)) {
+                throw new IllegalArgumentException(key + "." + name + " is not gold, silver or bronze");
+            }
+            if (!section.isInt(name) || section.getInt(name) < 0) {
+                throw new IllegalArgumentException(key + "." + name + ": '" + section.get(name) + "' is not a whole number");
+            }
+        }
+        return new Medals(section.getInt("gold"), section.getInt("silver"), section.getInt("bronze"));
+    }
+
+    /** As an action of a stored reward. */
+    public String action() {
+        return ACTION + gold + " " + silver + " " + bronze;
+    }
+
+    public static boolean isAction(String action) {
+        return action.startsWith(ACTION);
+    }
+
+    /** The medals among a stored reward's actions. */
+    public static Medals in(List<String> actions) {
+        for (String action : actions) {
+            if (isAction(action)) {
+                String[] parts = action.substring(ACTION.length()).trim().split(" ");
+                return new Medals(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+            }
+        }
+        return NONE;
     }
 
     public boolean isNone() {
@@ -36,22 +79,6 @@ public record Medals(int gold, int silver, int bronze) {
 
     public Medals negated() {
         return new Medals(-gold, -silver, -bronze);
-    }
-
-    /** As stored with a reward: {@code "1 0 2"}, gold first. */
-    public String store() {
-        return gold + " " + silver + " " + bronze;
-    }
-
-    /** Reads {@link #store()}; anything else is none. */
-    public static Medals parse(String stored) {
-        String[] parts = stored.trim().split(" ");
-        try {
-            return parts.length != 3 ? NONE
-                    : new Medals(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
-        } catch (NumberFormatException notMedals) {
-            return NONE;
-        }
     }
 
     /** For players: only the medals there are, or the word for none. */

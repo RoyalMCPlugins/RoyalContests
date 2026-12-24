@@ -52,16 +52,28 @@ public final class Shop {
             if (item == null) {
                 continue;
             }
-            Medals price = Medals.read(item.getConfigurationSection("price"));
             List<String> commands = item.getStringList("commands");
-            // a mistyped price must never make something free
-            if (price.isNone() || commands.isEmpty() || id.length() > MAX_ID) {
-                logger.warning("shop.yml: items." + id + (price.isNone() ? ": has no price in gold, silver or bronze"
-                        : commands.isEmpty() ? ": has no commands" : ": the id is longer than " + MAX_ID + " characters")
-                        + "; not for sale.");
+            Medals price;
+            try {
+                // a typo must never make something free, cheaper or unlimited
+                price = Medals.read(item, "price");
+                if (price.isNone()) {
+                    throw new IllegalArgumentException("it has no price");
+                }
+                if (item.contains("limit") && (!item.isInt("limit") || item.getInt("limit") < 0)) {
+                    throw new IllegalArgumentException("limit: '" + item.get("limit") + "' is not a whole number");
+                }
+                if (commands.isEmpty()) {
+                    throw new IllegalArgumentException("it has no commands");
+                }
+                if (id.length() > MAX_ID) {
+                    throw new IllegalArgumentException("the id is longer than " + MAX_ID + " characters");
+                }
+            } catch (IllegalArgumentException wrong) {
+                logger.warning("shop.yml: " + id + " is not for sale: " + wrong.getMessage() + ".");
                 continue;
             }
-            out.add(new Item(id, item.getString("name", id), item, price, Math.max(0, item.getInt("limit")),
+            out.add(new Item(id, item.getString("name", id), item, price, item.getInt("limit"),
                     commands, item.getStringList("messages")));
         }
         items = List.copyOf(out);

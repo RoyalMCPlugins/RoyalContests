@@ -100,9 +100,9 @@ now in that bracket, so it moves as others score.
 **RoyalSkyblock profiles.** A reward belongs to the profile it was earned on and can only be claimed there;
 `/contests` lists the others with the profile to switch to. A player competes on one profile per contest:
 farming on another doesn't add to the score. When a coop member leaves, their rewards follow the coop's
-rules: they move to the profile that is paid out, or to the member who claims the forfeit. A deleted
+rules: they move to the profile that is paid out, or to the member who claims the forfeit. That also holds for a contest still running at that moment. A deleted
 profile takes its unclaimed rewards along; `/royalcontests rewards restore <id>` gives one back (the
-console has the details). Rewards from before profiles were stored can be claimed on any profile.
+console names the ids). Rewards from before profiles were stored can be claimed on any profile.
 
 **RoyalMayors.** Three perks of a sitting mayor change contests. Without RoyalMayors, or without such a perk,
 nothing changes, and they never make anything less (values run from 1 to 10):

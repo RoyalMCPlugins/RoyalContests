@@ -228,7 +228,7 @@ class DatabaseTest {
         assertEquals(solo, database.pending(mate).join().get(0).profile());
         assertEquals(mate, database.pending(mate).join().get(0).player());
 
-        assertEquals(1, database.loseRewards(mate, solo).join());
+        assertEquals(List.of(firstId), database.loseRewards(mate, solo).join());
         assertEquals(0, database.pending(mate).join().size());
         assertEquals(1, database.pending(player).join().size(), "the one on no profile is untouched");
 
@@ -345,5 +345,47 @@ class DatabaseTest {
         assertEquals(List.of("say %player% won", "[message] hi"), again.actions());
         assertEquals(List.of(Database.UNCLAIMED, Database.CLAIMED),
                 database.rewardsOf("sTeVe", 10).join().stream().map(Database.RewardLine::state).toList());
+    }
+
+    @Test
+    void aRewardThatTurnsUpAfterAMoveFollowsIt() {
+        UUID coop = UUID.randomUUID();
+        UUID solo = UUID.randomUUID();
+        UUID mate = UUID.randomUUID();
+        // claimed at the moment the player is paid out to their other profile
+        int racing = database.record(List.of(placing("summer@5", player, "gold", coop)), id -> 0).join().get(0).rewardId();
+        database.claim(racing, player).join();
+        database.moveRewards(player, coop, player, solo).join();
+        database.unclaim(racing, player).join();
+        assertEquals(solo, database.pending(player).join().get(0).profile());
+
+        // a contest that was still running, and then the next profile is claimed by a coop member
+        database.record(List.of(placing("summer@6", player, "gold", coop)), id -> 0).join();
+        database.moveRewards(player, solo, mate, solo).join();
+        database.record(List.of(placing("summer@7", player, "gold", coop)), id -> 0).join();
+        assertEquals(0, database.pending(player).join().size());
+        assertEquals(3, database.pending(mate).join().size());
+
+        // gone for good, until the player is on it again
+        database.loseRewards(player, coop).join();
+        database.record(List.of(placing("summer@8", player, "gold", coop)), id -> 0).join();
+        assertEquals(0, database.pending(player).join().size());
+        assertEquals(Database.LOST, database.rewardsOf("Steve", 1).join().get(0).state());
+        database.forgetMove(player, coop).join();
+        database.record(List.of(placing("summer@9", player, "gold", coop)), id -> 0).join();
+        assertEquals(coop, database.pending(player).join().get(0).profile());
+    }
+
+    @Test
+    void settlingARewardAsPaidAddsItsMedals() {
+        Result result = placing("summer@1", player, "gold").result();
+        PendingReward reward = new PendingReward(-1, player, "Steve", "x", "wheat", 1, 1, "gold", "Gold", 1, 1,
+                List.of("say hi", new Medals(2, 0, 1).action()), 1_000L, null);
+        int id = database.record(List.of(new Database.Placing(result, reward)), i -> 0).join().get(0).rewardId();
+        assertFalse(database.settleStuck(id, false).join(), "not stuck");
+        database.claim(id, player).join();
+        assertTrue(database.settleStuck(id, false).join());
+        assertFalse(database.settleStuck(id, false).join());
+        assertEquals(new Medals(2, 0, 1), database.medals(player).join().get(null));
     }
 }

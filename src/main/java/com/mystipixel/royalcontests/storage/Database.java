@@ -25,6 +25,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -121,7 +123,11 @@ public final class Database {
                     + "crop VARCHAR(64) NOT NULL, uuid VARCHAR(36) NOT NULL, player_name VARCHAR(64) NOT NULL, "
                     + "score BIGINT NOT NULL, position INT NOT NULL, participants INT NOT NULL, "
                     + "bracket VARCHAR(32), finished_at BIGINT NOT NULL)");
-            addColumn(c, s, "pending_rewards", "profile", "VARCHAR(36)");
+            addColumn(s, "pending_rewards", "profile", "VARCHAR(36)");
+            // where a player's things on a profile went when they left it; to_profile is null when they were lost
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS profile_moves ("
+                    + "uuid VARCHAR(36) NOT NULL, profile VARCHAR(36) NOT NULL, to_uuid VARCHAR(36), "
+                    + "to_profile VARCHAR(36), PRIMARY KEY (uuid, profile))");
             // profile is '' without RoyalSkyblock
             s.executeUpdate("CREATE TABLE IF NOT EXISTS medals ("
                     + "uuid VARCHAR(36) NOT NULL, profile VARCHAR(36) NOT NULL, gold INT NOT NULL DEFAULT 0, "
@@ -146,15 +152,29 @@ public final class Database {
     }
 
     // a nullable column, so an older version of the plugin still works with the table
-    private static void addColumn(Connection c, Statement s, String table, String column, String type) throws SQLException {
+    private static void addColumn(Statement s, String table, String column, String type) throws SQLException {
+        if (hasColumn(s, table, column)) {
+            return;
+        }
+        try {
+            s.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+        } catch (SQLException failed) {
+            // another server on the same database may have added it just now
+            if (!hasColumn(s, table, column)) {
+                throw failed;
+            }
+        }
+    }
+
+    private static boolean hasColumn(Statement s, String table, String column) throws SQLException {
         try (ResultSet rs = s.executeQuery("SELECT * FROM " + table + " WHERE 1 = 0")) {
             for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
                 if (rs.getMetaData().getColumnName(i).equalsIgnoreCase(column)) {
-                    return;
+                    return true;
                 }
             }
         }
-        s.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+        return false;
     }
 
     /**
@@ -513,9 +533,12 @@ public final class Database {
             ps.setLong(12, reward.timestamp());
             ps.setString(13, reward.profile() == null ? null : reward.profile().toString());
             ps.executeUpdate();
+            int id;
             try (ResultSet keys = ps.getGeneratedKeys()) {
-                return keys.next() ? keys.getInt(1) : -1;
+                id = keys.next() ? keys.getInt(1) : -1;
             }
+            followMoves(c, id);
+            return id;
         }
     }
 
@@ -527,20 +550,21 @@ public final class Database {
                 ps.setString(1, player.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        String raw = rs.getString("commands");
-                        List<String> actions = raw == null || raw.isEmpty()
-                                ? List.of() : Arrays.asList(raw.split("\\|\\|"));
                         out.add(new PendingReward(rs.getInt("id"), player, rs.getString("player_name"),
                                 rs.getString("event_name"), rs.getString("crop"), rs.getLong("score"),
                                 rs.getLong("personal_best"), rs.getString("bracket"),
                                 rs.getString("bracket_display"), rs.getInt("position"),
-                                rs.getInt("total_participants"), actions, rs.getLong("timestamp"),
+                                rs.getInt("total_participants"), actions(rs.getString("commands")), rs.getLong("timestamp"),
                                 uuid(rs.getString("profile"))));
                     }
                 }
             }
             return out;
         });
+    }
+
+    private static List<String> actions(String raw) {
+        return raw == null || raw.isEmpty() ? List.of() : Arrays.asList(raw.split("\\|\\|"));
     }
 
     private static UUID uuid(String raw) {
@@ -738,7 +762,9 @@ public final class Database {
      * was paid out, or one whose things were claimed by the coop. Safe to repeat.
      */
     public CompletableFuture<Integer> moveRewards(UUID player, UUID from, UUID toPlayer, UUID to) {
-        return submit("moving rewards to another profile", c -> {
+        return submit("moving rewards to another profile", c -> transaction(c, () -> {
+            forgetMove(c, toPlayer, to);
+            rememberMove(c, player, from, toPlayer, to);
             try (PreparedStatement ps = c.prepareStatement("UPDATE pending_rewards SET uuid = ?, profile = ? "
                     + "WHERE uuid = ? AND profile = ? AND claimed = ?")) {
                 ps.setString(1, toPlayer.toString());
@@ -748,21 +774,99 @@ public final class Database {
                 ps.setInt(5, UNCLAIMED);
                 return ps.executeUpdate();
             }
+        }));
+    }
+
+    /**
+     * A move is remembered, because a reward can turn up afterwards that still names the old profile: a contest
+     * that was running, a claim that is put back, a stuck reward staff restore.
+     */
+    private static void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
+        forgetMove(c, player, from);
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO profile_moves (uuid, profile, to_uuid, to_profile) VALUES (?, ?, ?, ?)")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, from.toString());
+            ps.setString(3, toPlayer == null ? null : toPlayer.toString());
+            ps.setString(4, to == null ? null : to.toString());
+            ps.executeUpdate();
+        }
+    }
+
+    private static void forgetMove(Connection c, UUID player, UUID profile) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM profile_moves WHERE uuid = ? AND profile = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profile.toString());
+            ps.executeUpdate();
+        }
+    }
+
+    /** The player is on this profile (again), so what they earn on it stays there. */
+    public CompletableFuture<Void> forgetMove(UUID player, UUID profile) {
+        return submit("noting a player's profile", c -> {
+            forgetMove(c, player, profile);
+            return null;
         });
     }
 
-    /** The profile a player's rewards were earned on is gone, and they with it. */
-    public CompletableFuture<Integer> loseRewards(UUID player, UUID profile) {
-        return submit("dropping a profile's rewards", c -> {
+    // an unclaimed reward goes where the rest of its profile's things went
+    private static void followMoves(Connection c, int id) throws SQLException {
+        // each step leads to a profile that was in use later; the limit only guards against damaged data
+        for (int step = 0; step < 20; step++) {
+            String toPlayer;
+            String to;
+            try (PreparedStatement ps = c.prepareStatement("SELECT m.to_uuid, m.to_profile FROM pending_rewards r "
+                    + "JOIN profile_moves m ON m.uuid = r.uuid AND m.profile = r.profile WHERE r.id = ? AND r.claimed = ?")) {
+                ps.setInt(1, id);
+                ps.setInt(2, UNCLAIMED);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return;
+                    }
+                    toPlayer = rs.getString("to_uuid");
+                    to = rs.getString("to_profile");
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement(to == null
+                    ? "UPDATE pending_rewards SET claimed = " + LOST + " WHERE id = ?"
+                    : "UPDATE pending_rewards SET uuid = ?, profile = ? WHERE id = ?")) {
+                int i = 1;
+                if (to != null) {
+                    ps.setString(i++, toPlayer);
+                    ps.setString(i++, to);
+                }
+                ps.setInt(i, id);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    /** The profile a player's rewards were earned on is gone, and they with it. Returns their ids. */
+    public CompletableFuture<List<Integer>> loseRewards(UUID player, UUID profile) {
+        return submit("dropping a profile's rewards", c -> transaction(c, () -> {
+            rememberMove(c, player, profile, null, null);
+            List<Integer> ids = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT id FROM pending_rewards WHERE uuid = ? AND profile = ? AND claimed = ?")) {
+                ps.setString(1, player.toString());
+                ps.setString(2, profile.toString());
+                ps.setInt(3, UNCLAIMED);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        ids.add(rs.getInt("id"));
+                    }
+                }
+            }
             try (PreparedStatement ps = c.prepareStatement(
                     "UPDATE pending_rewards SET claimed = ? WHERE uuid = ? AND profile = ? AND claimed = ?")) {
                 ps.setInt(1, LOST);
                 ps.setString(2, player.toString());
                 ps.setString(3, profile.toString());
                 ps.setInt(4, UNCLAIMED);
-                return ps.executeUpdate();
+                ps.executeUpdate();
             }
-        });
+            return ids;
+        }));
     }
 
     /**
@@ -790,7 +894,45 @@ public final class Database {
 
     /** Put a taken reward back, when its commands did not run. True if it was being paid. */
     public CompletableFuture<Boolean> unclaim(int id, UUID player) {
-        return move("putting back a reward", id, player, PAYING, UNCLAIMED);
+        return submit("putting back a reward", c -> transaction(c, () -> unclaim(c, id, player)));
+    }
+
+    private static boolean unclaim(Connection c, int id, UUID player) throws SQLException {
+        boolean done = move(c, id, player, PAYING, UNCLAIMED);
+        if (done) {
+            followMoves(c, id);
+        }
+        return done;
+    }
+
+    /**
+     * Put back claims in one task, so a shutdown, which takes no new tasks, can't come between them.
+     *
+     * @param taken asked on the worker, once the claims queued before have answered
+     */
+    public void unclaimAll(Map<Integer, UUID> claims, Predicate<Integer> taken) {
+        submit("putting back rewards", c -> {
+            for (Map.Entry<Integer, UUID> claim : claims.entrySet()) {
+                if (taken.test(claim.getKey())) {
+                    unclaim(c, claim.getKey(), claim.getValue());
+                }
+            }
+            return null;
+        });
+    }
+
+    /** Give medals back in one task. {@code owed} is asked on the worker, after what is already queued. */
+    public void refund(Supplier<List<MedalChange>> owed) {
+        submit("giving medals back", c -> {
+            for (MedalChange change : owed.get()) {
+                changeMedals(c, change.player(), change.profile(), change.by());
+            }
+            return null;
+        });
+    }
+
+    /** Medals to add to a player's balance on a profile. */
+    public record MedalChange(UUID player, UUID profile, Medals by) {
     }
 
     private CompletableFuture<Boolean> move(String what, int id, UUID player, int from, int to) {
@@ -866,9 +1008,12 @@ public final class Database {
                 if (ps.executeUpdate() != 1) {
                     return -1;
                 }
+                int fresh;
                 try (ResultSet keys = ps.getGeneratedKeys()) {
-                    return keys.next() ? keys.getInt(1) : -1;
+                    fresh = keys.next() ? keys.getInt(1) : -1;
                 }
+                followMoves(c, fresh);
+                return fresh;
             }
         });
     }
@@ -878,14 +1023,39 @@ public final class Database {
      * given back too; it is then claimable on any profile. True if there was something to settle.
      */
     public CompletableFuture<Boolean> settleStuck(int id, boolean giveBack) {
-        return submit("settling a stuck reward", c -> {
+        return submit("settling a stuck reward", c -> transaction(c, () -> {
+            Medals medals = Medals.NONE;
+            UUID player = null;
+            UUID profile = null;
+            if (!giveBack) {
+                // given, but the crash came before its medals were added
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT uuid, profile, commands FROM pending_rewards WHERE id = ? AND claimed = " + PAYING)) {
+                    ps.setInt(1, id);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            player = uuid(rs.getString("uuid"));
+                            profile = uuid(rs.getString("profile"));
+                            medals = Medals.in(actions(rs.getString("commands")));
+                        }
+                    }
+                }
+            }
             try (PreparedStatement ps = c.prepareStatement(giveBack
                     ? "UPDATE pending_rewards SET profile = CASE WHEN claimed = " + LOST + " THEN NULL ELSE profile END, "
                     + "claimed = " + UNCLAIMED + " WHERE id = ? AND claimed IN (" + PAYING + ", " + LOST + ")"
                     : "UPDATE pending_rewards SET claimed = " + CLAIMED + " WHERE id = ? AND claimed = " + PAYING)) {
                 ps.setInt(1, id);
-                return ps.executeUpdate() == 1;
+                if (ps.executeUpdate() != 1) {
+                    return false;
+                }
             }
-        });
+            if (giveBack) {
+                followMoves(c, id);
+            } else if (!medals.isNone()) {
+                changeMedals(c, player, profile, medals);
+            }
+            return true;
+        }));
     }
 }

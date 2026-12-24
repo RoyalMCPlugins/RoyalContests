@@ -10,8 +10,10 @@
 #    messages             : lines sent to the player
 #
 # Lore placeholders: %price% %bought% %limit%
-# A purchase is stored with its commands. If they can't run (the plugin is missing, the
-# player left), it waits in the claim menu, so medals are never spent for nothing.
+# A purchase is stored with its commands. If they can't run (no plugin provides them, the
+# player left), it waits in the claim menu. A command that exists but goes wrong, such as
+# one with a bad item id, can't be detected: buy each item once to test it.
+# An item with a mistake in its price or limit is not sold, and named in the console.
 
 # false: no shop, and no button in the hub.
 enabled: false

@@ -19,8 +19,8 @@ public record Slots(long interval, long offset, ZoneId zone, int parts, long ext
 
     /** The latest a slot may start, in ms after its time. Short contests accept less. */
     static final long MAX_LATE = 60_000L;
-    // keeps the picks of extra slots apart from the schedule's own
-    private static final long EXTRA_SEEDS = 1_000L;
+    // keeps the picks of extra slots apart from the schedule's own; a prime, so they go round any rotation
+    private static final long EXTRA_SEEDS = 1_009L;
 
     public Slots(long interval, long offset, ZoneId zone) {
         this(interval, offset, zone, 1, Long.MIN_VALUE);

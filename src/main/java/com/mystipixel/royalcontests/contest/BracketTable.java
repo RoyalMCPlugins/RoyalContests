@@ -62,9 +62,18 @@ public final class BracketTable {
                     Math.max(0, b.getInt("min-participants", 0)),
                     b.getStringList("commands"),
                     b.getStringList("messages"),
-                    Medals.read(b.getConfigurationSection("medals"))));
+                    medals(id, b)));
         }
         this.brackets = List.copyOf(brackets);
+    }
+
+    private Medals medals(String id, ConfigurationSection bracket) {
+        try {
+            return Medals.read(bracket, "medals");
+        } catch (IllegalArgumentException wrong) {
+            logger.warning("brackets.yml: " + id + ": " + wrong.getMessage() + "; the bracket gives no medals.");
+            return Medals.NONE;
+        }
     }
 
     public List<Bracket> all() {

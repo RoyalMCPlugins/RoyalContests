@@ -213,6 +213,7 @@ public final class ContestService implements Listener {
             return;
         }
         schedule = changed;
+        lastSlotStart = Math.min(lastSlotStart, System.currentTimeMillis());   // a skipped slot of the old schedule
         if (state == State.IDLE) {
             long now = System.currentTimeMillis();
             notBefore = now;

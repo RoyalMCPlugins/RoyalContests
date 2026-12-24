@@ -36,7 +36,6 @@ import java.util.function.Consumer;
 public final class RewardService {
 
     private static final String MESSAGE_PREFIX = "[message] ";
-    private static final String MEDALS_PREFIX = "[medals] ";
     /** The bracket id of a medal shop purchase; in capitals, which bracket ids never are. */
     public static final String SHOP = "SHOP";
 
@@ -150,6 +149,11 @@ public final class RewardService {
         });
     }
 
+    /** Whether results still wait in {@code unsaved-results/}. */
+    public boolean hasUnsaved() {
+        return unsaved.any();
+    }
+
     /** Whether this contest's results were waiting in {@code unsaved-results/} at startup. */
     public boolean keptUnsaved(String contestId) {
         return keptUnsaved.contains(contestId);
@@ -220,14 +224,8 @@ public final class RewardService {
         if (open.isEmpty()) {
             return;
         }
-        // after the claims already queued have answered: put back only those this server took
-        database.onWorker(() -> {
-            for (Map.Entry<Integer, UUID> claim : open.entrySet()) {
-                if (taken.remove(claim.getKey())) {
-                    database.unclaim(claim.getKey(), claim.getValue());
-                }
-            }
-        });
+        // runs after the claims already queued have answered: put back only those this server took
+        database.unclaimAll(open, taken::remove);
     }
 
     private PendingReward reward(Placing placing) {
@@ -275,19 +273,14 @@ public final class RewardService {
             out.add(MESSAGE_PREFIX + Text.fill(message, placeholders).replace("||", "|"));
         }
         if (!bracket.medals().isNone()) {
-            out.add(MEDALS_PREFIX + bracket.medals().store());
+            out.add(bracket.medals().action());
         }
         return out;
     }
 
     /** The medals a reward holds. */
     public static Medals medals(PendingReward reward) {
-        for (String action : reward.actions()) {
-            if (action.startsWith(MEDALS_PREFIX)) {
-                return Medals.parse(action.substring(MEDALS_PREFIX.length()));
-            }
-        }
-        return Medals.NONE;
+        return Medals.in(reward.actions());
     }
 
     /** What a medal shop purchase is stored as: a reward like any other, claimed straight away. */
@@ -316,11 +309,19 @@ public final class RewardService {
         }));
     }
 
+    /** The player is on a profile: whatever happened to it before, what they earn there is theirs again. */
+    public void arrived(UUID player) {
+        UUID profile = profiles.active(player);
+        if (profile != null) {
+            database.forgetMove(player, profile);
+        }
+    }
+
     public void lost(UUID player, UUID profile) {
-        database.loseRewards(player, profile).thenAccept(count -> {
-            if (count > 0) {
-                plugin.getLogger().info(count + " unclaimed contest reward(s) of " + player
-                        + " went with their profile " + profile + ".");
+        database.loseRewards(player, profile).thenAccept(ids -> {
+            if (!ids.isEmpty()) {
+                plugin.getLogger().info("Unclaimed contest rewards of " + player + " went with their profile " + profile
+                        + ": " + ids + ". /royalcontests rewards restore <id> gives one back.");
             }
             onMain(() -> cache.invalidate(player));
         });
@@ -529,7 +530,7 @@ public final class RewardService {
                 messages.add(line.substring(MESSAGE_PREFIX.length()));
                 continue;
             }
-            if (line.isBlank() || line.startsWith(MEDALS_PREFIX)) {
+            if (line.isBlank() || Medals.isAction(line)) {
                 continue;
             }
             commands++;
