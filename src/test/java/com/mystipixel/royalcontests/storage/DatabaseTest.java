@@ -1,0 +1,141 @@
+package com.mystipixel.royalcontests.storage;
+
+import com.mystipixel.royalcontests.storage.Records.PendingReward;
+import com.mystipixel.royalcontests.storage.Records.Result;
+import org.bukkit.plugin.Plugin;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.lang.reflect.Proxy;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DatabaseTest {
+
+    @TempDir
+    Path dir;
+    private Database database;
+    private final UUID player = UUID.randomUUID();
+
+    static Plugin plugin(File dataFolder) {
+        Logger logger = Logger.getLogger("DatabaseTest");
+        return (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(), new Class<?>[]{Plugin.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getLogger" -> logger;
+                    case "getDataFolder" -> dataFolder;
+                    case "isEnabled" -> true;
+                    case "getName" -> "RoyalContests";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    case "toString" -> "plugin";
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    @BeforeEach
+    void open() throws Exception {
+        database = new Database(plugin(dir.toFile()));
+        database.open(null);
+    }
+
+    @AfterEach
+    void close() {
+        database.close();
+    }
+
+    private Database.Placing placing(String contestId, UUID who, String bracket) {
+        Result result = new Result(contestId, "summer", "wheat", who, "Steve", 500, 1, 3, bracket, 1_000L);
+        PendingReward reward = bracket == null ? null : new PendingReward(-1, who, "Steve", "&6Summer",
+                "wheat", 500, 500, bracket, "&6Gold", 1, 3, List.of("say %player% won", "[message] hi"), 1_000L);
+        return new Database.Placing(result, reward);
+    }
+
+    private int recordOne() {
+        List<Database.Recorded> recorded = database.record(List.of(placing("summer@1", player, "gold")), id -> 0).join();
+        return recorded.get(0).rewardId();
+    }
+
+    @Test
+    void aClaimHoldsTheRewardUntilPaidOrPutBack() {
+        int id = recordOne();
+        assertTrue(database.claim(id, player).join());
+        assertFalse(database.claim(id, player).join(), "a reward being paid can't be taken twice");
+        assertEquals(0, database.pending(player).join().size(), "a reward being paid isn't offered");
+
+        assertTrue(database.unclaim(id, player).join());
+        assertEquals(1, database.pending(player).join().size(), "put back, it can be claimed again");
+
+        assertTrue(database.claim(id, player).join());
+        assertTrue(database.paid(id, player).join());
+        assertFalse(database.unclaim(id, player).join(), "a paid reward is never put back");
+        assertEquals(0, database.pending(player).join().size());
+        assertEquals(0, database.stuck().join().size());
+    }
+
+    @Test
+    void aClaimCutOffMidwayIsListedForStaff() {
+        int id = recordOne();
+        assertTrue(database.claim(id, player).join());
+        List<Database.StuckReward> stuck = database.stuck().join();
+        assertEquals(1, stuck.size());
+        assertEquals(id, stuck.get(0).id());
+
+        assertTrue(database.settleStuck(id, true).join());
+        assertEquals(1, database.pending(player).join().size());
+        assertFalse(database.settleStuck(id, true).join(), "only stuck rewards are settled");
+
+        assertTrue(database.claim(id, player).join());
+        assertTrue(database.settleStuck(id, false).join());
+        assertEquals(0, database.pending(player).join().size());
+        assertEquals(0, database.stuck().join().size());
+    }
+
+    @Test
+    void anotherPlayerCannotClaim() {
+        int id = recordOne();
+        assertFalse(database.claim(id, UUID.randomUUID()).join());
+    }
+
+    @Test
+    void aContestAlreadySavedIsNotSavedTwice() {
+        List<Database.Placing> rows = List.of(placing("summer@2", player, "gold"));
+        database.record(rows, id -> 0).join();
+        List<Database.Recorded> again = database.record(rows, id -> 0, true).join();
+        assertEquals(-1, again.get(0).rewardId());
+        assertEquals(1, database.pending(player).join().size(), "one reward, not two");
+        assertEquals(1, database.stats(player).join().get(0).contests(), "stats counted once");
+    }
+
+    @Test
+    void unsavedResultsRoundTrip() {
+        UnsavedResults unsaved = new UnsavedResults(dir.toFile(), Logger.getLogger("DatabaseTest"));
+        UUID other = UUID.randomUUID();
+        List<Database.Placing> rows = List.of(placing("summer@3", player, "gold"), placing("summer@3", other, null));
+        File file = unsaved.write(rows);
+        assertNotNull(file);
+
+        List<UnsavedResults.Saved> read = unsaved.readAll();
+        assertEquals(1, read.size());
+        List<Database.Placing> back = read.get(0).placings();
+        assertEquals(rows.get(0).result(), back.get(0).result());
+        assertEquals(rows.get(1).result(), back.get(1).result());
+        PendingReward reward = back.get(0).reward();
+        assertEquals(rows.get(0).reward().actions(), reward.actions());
+        assertEquals("&6Gold", reward.bracketDisplay());
+        assertEquals("&6Summer", reward.eventName());
+        assertEquals(null, back.get(1).reward());
+
+        database.record(back, id -> 0, true).join();
+        assertEquals(1, database.pending(player).join().size());
+    }
+}

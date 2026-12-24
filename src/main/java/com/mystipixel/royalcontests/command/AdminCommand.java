@@ -10,6 +10,9 @@ import com.mystipixel.royalcontests.contest.Participant;
 import com.mystipixel.royalcontests.contest.Ranking;
 import com.mystipixel.royalcontests.crop.CropType;
 import com.mystipixel.royalcontests.crop.CropRegistry;
+import com.mystipixel.royalcontests.storage.Database;
+import org.bukkit.Bukkit;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
@@ -29,6 +32,8 @@ import java.util.Locale;
  *   status                what is running and who is winning
  *   calendar              the next scheduled contests
  *   reload                re-read every config file (a running contest is left alone)
+ *   rewards stuck         rewards a crash cut off mid-claim
+ *   rewards restore|paid <id>  settle one: claimable again, or marked as given
  * </pre>
  */
 public final class AdminCommand implements TabExecutor {
@@ -37,10 +42,15 @@ public final class AdminCommand implements TabExecutor {
     private final ContestService contests;
     private final EventRegistry events;
     private final CropRegistry crops;
+    private final Database database;
+    private final Plugin plugin;
     private final Runnable reload;
 
-    public AdminCommand(Lang lang, ContestService contests, EventRegistry events, CropRegistry crops, Runnable reload) {
+    public AdminCommand(Lang lang, ContestService contests, EventRegistry events, CropRegistry crops,
+                        Database database, Plugin plugin, Runnable reload) {
         this.lang = lang;
+        this.plugin = plugin;
+        this.database = database;
         this.contests = contests;
         this.events = events;
         this.crops = crops;
@@ -56,6 +66,7 @@ public final class AdminCommand implements TabExecutor {
             case "cancel" -> lang.send(sender, contests.cancel() ? "admin-cancelled" : "admin-nothing-running");
             case "status" -> status(sender);
             case "calendar" -> calendar(sender);
+            case "rewards" -> rewards(sender, args);
             case "reload" -> {
                 reload.run();
                 java.util.List<String> broken = com.mystipixel.royalcontests.config.YamlFile.broken();
@@ -124,6 +135,46 @@ public final class AdminCommand implements TabExecutor {
         }
     }
 
+    private void rewards(CommandSender sender, String[] args) {
+        String action = args.length < 2 ? "stuck" : args[1].toLowerCase(Locale.ROOT);
+        if (action.equals("stuck")) {
+            database.stuck().whenComplete((stuck, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+                if (error != null) {
+                    lang.send(sender, "admin-rewards-error");
+                } else if (stuck.isEmpty()) {
+                    lang.send(sender, "admin-rewards-none-stuck");
+                } else {
+                    for (Database.StuckReward r : stuck) {
+                        lang.sendPlain(sender, "admin-rewards-stuck-line", "%id%", String.valueOf(r.id()),
+                                "%player%", r.playerName(), "%bracket%", r.bracket(), "%event%", r.eventName());
+                    }
+                }
+            }));
+            return;
+        }
+        boolean restore = action.equals("restore");
+        if ((!restore && !action.equals("paid")) || args.length < 3) {
+            lang.sendPlain(sender, "admin-help");
+            return;
+        }
+        int id;
+        try {
+            id = Integer.parseInt(args[2]);
+        } catch (NumberFormatException notNumber) {
+            lang.sendPlain(sender, "admin-help");
+            return;
+        }
+        database.settleStuck(id, restore).whenComplete((done, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            if (error != null) {
+                lang.send(sender, "admin-rewards-error");
+            } else if (!Boolean.TRUE.equals(done)) {
+                lang.send(sender, "admin-rewards-not-stuck", "%id%", String.valueOf(id));
+            } else {
+                lang.send(sender, restore ? "admin-rewards-restored" : "admin-rewards-paid", "%id%", String.valueOf(id));
+            }
+        }));
+    }
+
     private void calendar(CommandSender sender) {
         List<ContestService.Planned> upcoming = contests.upcoming(5);
         if (upcoming.isEmpty()) {
@@ -141,7 +192,9 @@ public final class AdminCommand implements TabExecutor {
     public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
         List<String> options = new ArrayList<>();
         if (args.length <= 1) {
-            options.addAll(List.of("start", "stop", "cancel", "status", "calendar", "reload"));
+            options.addAll(List.of("start", "stop", "cancel", "status", "calendar", "reload", "rewards"));
+        } else if (args[0].equalsIgnoreCase("rewards") && args.length == 2) {
+            options.addAll(List.of("stuck", "restore", "paid"));
         } else if (args[0].equalsIgnoreCase("start")) {
             for (ContestEvent event : events.all()) {
                 options.add(event.id());

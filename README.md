@@ -58,6 +58,17 @@ share a place. You get the first bracket in `brackets.yml` you reach, by `top-pe
 database, so a reward pays out once however fast someone clicks. `rewards.auto-claim` gives rewards
 straight away to players who are online when the contest ends.
 
+A claim that doesn't finish is put back: the player left before the database answered, the server
+stopped first, or none of the reward's commands exist. After a claim the player is saved straight away,
+through RoyalSkyblock too when it is installed. If the server crashes in the moment between taking a
+reward and running its commands, the reward is listed in the console at the next start and in
+`/royalcontests rewards stuck`; check whether the player got it, then `rewards restore <id>` or
+`rewards paid <id>`.
+
+If the database refuses a finished contest's results (it is down, say), they are tried again three
+times, then kept in `plugins/RoyalContests/unsaved-results/` and saved at the next start. Nobody's
+results or rewards are thrown away.
+
 ## Commands and permissions
 
 | Command | Permission | |
@@ -66,6 +77,7 @@ straight away to players who are online when the contest ends.
 | `/royalcontests start [event] [now]` | `royalcontests.admin` (op) | start now; `now` skips the countdown |
 | `/royalcontests stop` / `cancel` | admin | end and pay out / drop with no results |
 | `/royalcontests status` / `calendar` / `reload` | admin | |
+| `/royalcontests rewards stuck` / `restore <id>` / `paid <id>` | admin | settle rewards a crash cut off mid-claim |
 
 `/jacobscontest` and `/jc` still work as aliases.
 

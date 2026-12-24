@@ -17,10 +17,12 @@ import java.util.Locale;
 public final class BracketTable {
 
     private final YamlFile file;
+    private final java.util.logging.Logger logger;
     private final List<Bracket> brackets = new ArrayList<>();
 
     public BracketTable(Plugin plugin) {
         this.file = new YamlFile(plugin, "brackets.yml", false);
+        this.logger = plugin.getLogger();
         load();
     }
 
@@ -39,6 +41,11 @@ public final class BracketTable {
             ConfigurationSection b = root.getConfigurationSection(id);
             if (b == null) {
                 continue;
+            }
+            if (id.length() > com.mystipixel.royalcontests.storage.Database.MAX_BRACKET_ID) {
+                logger.warning("brackets." + id + ": the id is longer than "
+                        + com.mystipixel.royalcontests.storage.Database.MAX_BRACKET_ID
+                        + " characters, which MySQL storage can't hold; results with it would be refused. Shorten it.");
             }
             brackets.add(new Bracket(id.toLowerCase(Locale.ROOT),
                     b.getString("display-name", id),
