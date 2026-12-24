@@ -116,6 +116,12 @@ nothing changes, and they never make anything less (values run from 1 to 10):
 A contest keeps the medals and brackets that applied when it was announced. The calendar counts on the
 current mayor.
 
+**EconGuard.** Optional. When [EconGuard](https://github.com/RoyalMCPlugins/EconGuard) and a Vault economy are
+installed, the coins a claimed reward pays are reported to it as income: `contests/reward` for brackets and
+`contests/medal-shop` for medal shop purchases. The amount is what the player's Vault balance gained while the
+reward's commands ran, so nothing has to be configured. Items, other currencies and commands that pay later are
+not reported. Without EconGuard nothing changes.
+
 **Crashes.** The running contest is saved to `running-contest.yml` every 30 seconds. After a crash it
 carries on with those scores, or is paid out (or dropped, per `contest.on-shutdown`) if its time is over.
 

@@ -22,6 +22,7 @@ import com.mystipixel.royalcontests.hook.ContestExpansion;
 import com.mystipixel.royalcontests.hook.MayorPerks;
 import com.mystipixel.royalcontests.hook.Papi;
 import com.mystipixel.royalcontests.hook.RegenZones;
+import com.mystipixel.royalcontests.hook.RewardCoins;
 import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.medal.MedalService;
 import com.mystipixel.royalcontests.medal.Shop;
@@ -95,7 +96,11 @@ public final class RoyalContests extends JavaPlugin {
 
         SkyblockProfiles profiles = new SkyblockProfiles(getLogger());
         this.cache = new StatsCache(this, settings, crops, profiles);
-        this.rewards = new RewardService(this, database, settings, lang, brackets, cache, profiles);
+        RewardCoins coins = new RewardCoins(this);
+        if (coins.active()) {
+            getLogger().info("EconGuard detected: coins paid by contest rewards are reported to it.");
+        }
+        this.rewards = new RewardService(this, database, settings, lang, brackets, cache, profiles, coins);
         this.medals = new MedalService(this, database, cache, profiles, rewards, lang);
         rewards.reportStuck();
         rewards.retryUnsaved();
