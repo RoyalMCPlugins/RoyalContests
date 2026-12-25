@@ -119,7 +119,8 @@ public final class SharedContests {
             }
             if (now.failure() != null && System.currentTimeMillis() - failureLogged > FAILURE_AGAIN) {
                 failureLogged = System.currentTimeMillis();
-                plugin.getLogger().log(Level.SEVERE, "The results of the shared contest couldn't be stored", now.failure());
+                plugin.getLogger().log(Level.SEVERE, "The results of the shared contest couldn't be stored. It is"
+                        + " tried again; after a few tries they are kept in a file. /royalcontests cancel drops the contest", now.failure());
             }
             view = now;
             compareFiles(now.peers());

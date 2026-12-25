@@ -44,6 +44,8 @@ public final class SharedStore {
     static final long LONGEST_WAIT = 20_000L;
     // tries to store the results before they are kept in a file instead
     private static final int TRIES = 5;
+    // and how long to wait between tries after that
+    private static final long REST = 30_000L;
     private static final long DAY = 86_400_000L;
 
     /** Where the schedule stands. {@code revision} changes with every change to it. */
@@ -95,6 +97,8 @@ public final class SharedStore {
     // of the contest whose results couldn't be stored; only used on the database worker
     private String failedContest;
     private int failures;
+    private long lastTry;
+    private File kept;
     private final Database database;
     private final String server;
     private final String name;
@@ -116,7 +120,7 @@ public final class SharedStore {
                     + "not_before BIGINT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS shared_contests (contest_id VARCHAR(96) PRIMARY KEY, "
                     + "header " + text + " NOT NULL, state INT NOT NULL, origin VARCHAR(16) NOT NULL, "
-                    + "start_at BIGINT NOT NULL, end_at BIGINT NOT NULL, settling_since BIGINT, outcome " + text + ")");
+                    + "start_at BIGINT NOT NULL, end_at BIGINT NOT NULL, created_at BIGINT NOT NULL, settling_since BIGINT, outcome " + text + ")");
             // one row for each server a player scored on; profile is '' without RoyalSkyblock
             s.executeUpdate("CREATE TABLE IF NOT EXISTS shared_scores (contest_id VARCHAR(96) NOT NULL, "
                     + "server VARCHAR(36) NOT NULL, uuid VARCHAR(36) NOT NULL, crop VARCHAR(64) NOT NULL, "
@@ -137,6 +141,10 @@ public final class SharedStore {
     }
 
     private long now(Connection c) throws SQLException {
+        return now(c, database);
+    }
+
+    private static long now(Connection c, Database database) throws SQLException {
         try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(database.isMysql()
                 ? "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(3)) DIV 1000"
                 : "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)")) {
@@ -242,54 +250,62 @@ public final class SharedStore {
     // a failure here must not keep the servers from hearing of each other, nor hold up the contests to come
     private Exception tryToFinish(Connection c, String contest, Finisher finisher, ToIntFunction<String> bracketRank,
                                   boolean dropUnseen, long now) {
+        if (!contest.equals(failedContest)) {
+            failedContest = contest;
+            failures = 0;
+            kept = null;
+        } else if (failures >= TRIES && now - lastTry < REST) {
+            return null;
+        }
+        lastTry = now;
         try {
+            long settling = settlingSince(c, contest, now);
             Database.transaction(c, () -> {
-                finish(c, contest, finisher, bracketRank, dropUnseen, now);
+                finish(c, contest, finisher, bracketRank, dropUnseen, settling, now);
                 return null;
             });
             return null;
         } catch (SQLException | RuntimeException failed) {
-            failures = contest.equals(failedContest) ? failures + 1 : 1;
-            failedContest = contest;
-            if (failures < TRIES) {
-                return failed;
-            }
-            File[] kept = {null};
-            try {
-                Database.transaction(c, () -> {
-                    discard(kept);
-                    keep(c, contest, finisher, now, kept);
-                    return null;
-                });
-            } catch (SQLException | RuntimeException again) {
-                discard(kept);   // still open, so another try stores them
-                failed.addSuppressed(again);
+            if (++failures >= TRIES) {
+                try {
+                    Database.transaction(c, () -> {
+                        keep(c, contest, finisher, now);
+                        return null;
+                    });
+                } catch (SQLException | RuntimeException again) {
+                    failed.addSuppressed(again);
+                }
             }
             return failed;
         }
     }
 
-    private static void discard(File[] kept) {
-        if (kept[0] != null && kept[0].delete()) {
-            kept[0] = null;
-        }
-    }
-
-    private void keep(Connection c, String contest, Finisher finisher, long now, File[] kept) throws SQLException {
+    /**
+     * The file stays even if the contest can't be closed now, or it isn't known whether it was. Results have the
+     * same time of ending on every try, by which it shows that they are stored already.
+     */
+    private void keep(Connection c, String contest, Finisher finisher, long now) throws SQLException {
         lock(c);
         Row row = row(c, "contest_id = ?", contest);
         if (row == null || row.state() != OPEN) {
             return;
         }
-        List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), now);
-        kept[0] = keeper.keep(placings);
-        if (kept[0] == null && !placings.isEmpty()) {
-            return;
+        List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), settlingSince(c, contest, now));
+        if (kept == null && !placings.isEmpty()) {
+            kept = keeper.keep(placings);
+            if (kept == null) {
+                return;
+            }
         }
-        close(c, contest, ENDED, write(placings.stream()
-                .map(placing -> new Announced(placing.result(), null, new Recorded(false, -1))).toList()), now);
+        close(c, contest, ENDED, write(unpaid(placings)), now);
     }
 
+    // stored or kept some other way, so there is no reward to name
+    private static List<Announced> unpaid(List<Placing> placings) {
+        return placings.stream().map(placing -> new Announced(placing.result(), null, new Recorded(false, -1))).toList();
+    }
+
+    // when the results were first due; it never changes after that
     private static long settlingSince(Connection c, String contest, long now) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
                 "UPDATE shared_contests SET settling_since = ? WHERE contest_id = ? AND settling_since IS NULL")) {
@@ -300,13 +316,12 @@ public final class SharedStore {
         try (PreparedStatement ps = c.prepareStatement("SELECT settling_since FROM shared_contests WHERE contest_id = ?")) {
             ps.setString(1, contest);
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
+                return rs.next() ? rs.getLong(1) : now;
             }
         }
     }
 
-    /** For a server that runs alone: warn-worthy contests left open from when it shared them. Empty without any. */
+    /** For a server that runs alone: contests still open from when it shared them, with no server left to end them. */
     public static CompletableFuture<List<String>> leftOpen(Database database) {
         return database.quietly(c -> {
             List<String> out = new ArrayList<>();
@@ -317,7 +332,7 @@ public final class SharedStore {
             }
             try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(
                     "SELECT contest_id FROM shared_contests WHERE state = " + OPEN + " AND NOT EXISTS "
-                            + "(SELECT 1 FROM shared_servers)")) {
+                            + "(SELECT 1 FROM shared_servers WHERE seen_at > " + (now(c, database) - GONE_AFTER) + ")")) {
                 while (rs.next()) {
                     out.add(rs.getString(1));
                 }
@@ -327,15 +342,15 @@ public final class SharedStore {
     }
 
     private void finish(Connection c, String contest, Finisher finisher, ToIntFunction<String> bracketRank,
-                        boolean dropUnseen, long now) throws SQLException {
+                        boolean dropUnseen, long settling, long now) throws SQLException {
         lock(c);
         Row row = row(c, "contest_id = ?", contest);
         if (row == null || row.state() != OPEN) {
             return;   // another server was first
         }
         // a server that stopped properly has no row; one not heard from since may still hold scores
-        if (now < settlingSince(c, contest, now) + LONGEST_WAIT && count(c, "SELECT COUNT(*) FROM shared_servers WHERE "
-                + "seen_at >= (SELECT start_at FROM shared_contests WHERE contest_id = ?) "
+        if (now < settling + LONGEST_WAIT && count(c, "SELECT COUNT(*) FROM shared_servers WHERE "
+                + "seen_at >= (SELECT created_at FROM shared_contests WHERE contest_id = ?) "
                 + "AND (closed_contest IS NULL OR closed_contest <> ?)", contest, contest) > 0) {
             return;   // a server's last scores are still to come
         }
@@ -344,7 +359,11 @@ public final class SharedStore {
             close(c, contest, CANCELLED, null, now);
             return;
         }
-        List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), now);
+        List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), settling);
+        if (Database.alreadyRecorded(c, placings)) {
+            close(c, contest, ENDED, write(unpaid(placings)), now);   // from a file, see keep()
+            return;
+        }
         List<Announced> outcome = new ArrayList<>(placings.size());
         for (Placing placing : placings) {
             Recorded recorded = database.record(c, placing.result(), placing.reward(), bracketRank);
@@ -421,7 +440,8 @@ public final class SharedStore {
                 s.executeUpdate("DELETE FROM shared_servers WHERE seen_at < " + (now(c) - DAY));
             }
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO shared_contests "
-                    + "(contest_id, header, state, origin, start_at, end_at) VALUES (?, ?, ?, ?, ?, ?)")) {
+                    + "(contest_id, header, state, origin, start_at, end_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                ps.setLong(7, now(c));
                 ps.setString(1, contest);
                 ps.setString(2, header);
                 ps.setInt(3, OPEN);

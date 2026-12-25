@@ -78,6 +78,9 @@ public final class ContestService implements Listener {
     private record UnmetCheck(Settings.Requirement requirement, long at) {
     }
 
+    private record Move(Contest contest, UUID player, UUID from, UUID to) {
+    }
+
     private final Plugin plugin;
     private final Settings settings;
     private final Lang lang;
@@ -123,6 +126,9 @@ public final class ContestService implements Listener {
     private SharedContests shared;
     // shared: the contest's time is up here, and the results are awaited
     private boolean closed;
+    // shared: entries that went to another profile, which the database doesn't know yet, in order
+    private final List<Move> moves = new ArrayList<>();
+    private final List<Move> failedMoves = new ArrayList<>();
     // shared: asked the database to start a contest, and not heard back
     private boolean beginning;
 
@@ -248,7 +254,7 @@ public final class ContestService implements Listener {
         }
         extrasFrom = now + longestCountdown();
         if (state == State.IDLE) {
-            breakFloor = now - breakMillis();
+            breakFloor = Math.max(breakFloor, now - breakMillis());
         }
     }
 
@@ -272,7 +278,7 @@ public final class ContestService implements Listener {
             long now = now();
             notBefore = now;
             // break mode: at the soonest, a full countdown from now
-            breakFloor = now - breakMillis();
+            breakFloor = Math.max(breakFloor, now - breakMillis());
         }
     }
 
@@ -723,7 +729,10 @@ public final class ContestService implements Listener {
                 conclude(view.outcome());
             } else {
                 contest.endAt(mine.endAt());
-                contest.merge(shared.server(), view.scores(), view.outs());
+                contest.merge(shared.server(), moved(view.scores()), view.outs());
+                List<Move> again = List.copyOf(failedMoves);
+                failedMoves.clear();
+                again.forEach(this::store);
             }
         }
         if (contest == null && view.open() != null) {
@@ -770,6 +779,8 @@ public final class ContestService implements Listener {
 
     private void clear() {
         contest = null;
+        moves.clear();
+        failedMoves.clear();
         closed = false;
         state = State.IDLE;
         display.clear();
@@ -1049,11 +1060,33 @@ public final class ContestService implements Listener {
             return;
         }
         if (shared != null) {
-            Contest of = contest;
-            asked(shared.store().moved(of.id(), player, from, to)).thenAccept(done -> move(of, player, from, to));
+            Move move = new Move(contest, player, from, to);
+            moves.add(move);
+            store(move);
         }
-        // at once too, so nothing is stored under the old profile from here on
         move(contest, player, from, to);
+    }
+
+    // until the database has it, the scores it answers with are put right here, see follow()
+    private void store(Move move) {
+        shared.main(shared.store().moved(move.contest().id(), move.player(), move.from(), move.to()))
+                .whenComplete((done, error) -> {
+                    if (error == null) {
+                        moves.remove(move);
+                    } else {
+                        failedMoves.add(move);
+                    }
+                });
+    }
+
+    private List<SharedScores.Score> moved(List<SharedScores.Score> scores) {
+        List<SharedScores.Score> out = scores;
+        for (Move move : moves) {
+            out = out.stream().map(s -> s.player().equals(move.player()) && move.from().equals(s.profile())
+                    ? new SharedScores.Score(s.server(), s.player(), s.name(), s.crop(), move.to(), s.joinedAt(), s.score())
+                    : s).toList();
+        }
+        return out;
     }
 
     private static void move(Contest contest, UUID player, UUID from, UUID to) {

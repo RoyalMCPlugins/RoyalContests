@@ -36,6 +36,7 @@ class SharedStoreTest {
     private Database secondDatabase;
     private SharedStore first;
     private SharedStore second;
+    private final List<List<Database.Placing>> kept = new ArrayList<>();
     private final UUID player = UUID.randomUUID();
 
     @BeforeEach
@@ -45,7 +46,10 @@ class SharedStoreTest {
         firstDatabase.open(storage);
         secondDatabase = new Database(DatabaseTest.plugin(dir.toFile()));
         secondDatabase.open(storage);
-        first = new SharedStore(firstDatabase, "first", "port 1", placings -> new File(dir.toFile(), "kept.yml"));
+        first = new SharedStore(firstDatabase, "first", "port 1", placings -> {
+            kept.add(placings);
+            return new File("kept.yml");
+        });
         first.open();
         second = new SharedStore(secondDatabase, "second", "port 2", placings -> null);
         second.open();
@@ -185,7 +189,7 @@ class SharedStoreTest {
         try (var c = firstDatabase.connection(); var s = c.createStatement()) {
             // as after half a minute without the database
             s.executeUpdate("UPDATE shared_servers SET seen_at = seen_at - 30000");
-            s.executeUpdate("UPDATE shared_contests SET start_at = start_at - 60000, end_at = end_at - 70000");
+            s.executeUpdate("UPDATE shared_contests SET created_at = created_at - 60000, end_at = end_at - 70000");
         }
         assertEquals(SharedStore.OPEN, sync(first, ID, true).mine().state());
         assertEquals(17, sync(second, ID, true, score("second", 17)).outcome().get(0).result().score());
@@ -203,7 +207,22 @@ class SharedStoreTest {
         assertEquals(SharedStore.ENDED, view.mine().state());
         assertEquals(-1, view.outcome().get(0).recorded().rewardId());
         assertEquals(0, firstDatabase.pending(player).join().size());
+        assertEquals(1, kept.size(), "one file, however often it was tried");
+        long ended = kept.get(0).get(0).result().finishedAt();
+        assertEquals(ended, view.outcome().get(0).result().finishedAt());
         assertTrue(begin(second, Origin.MANUAL, 60_000, -1));
+    }
+
+    @Test
+    void resultsAlreadySavedFromAFileAreNotPaidAgain() throws Exception {
+        begin(first, Origin.INTERVAL, 0, -1);
+        first.leave(new Update(ID, List.of(score("first", 5)), false)).join();
+        try (var c = firstDatabase.connection(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE shared_contests SET settling_since = 1234");
+        }
+        firstDatabase.record(placings(List.of(score("first", 5)), List.of(), 1234), id -> 0, true, true).join();
+        assertEquals(SharedStore.ENDED, sync(second, ID, true).mine().state());
+        assertEquals(1, firstDatabase.pending(player).join().size());
     }
 
     private View refuse(SharedStore store) {
