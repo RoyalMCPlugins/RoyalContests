@@ -5,6 +5,7 @@ import com.mystipixel.royalcommon.config.DataFile;
 import com.mystipixel.royalcontests.contest.Boost;
 import com.mystipixel.royalcontests.contest.ContestEvent;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
@@ -121,7 +122,7 @@ public final class RunningContest {
         }
     }
 
-    static YamlConfiguration write(Saved contest) {
+    public static YamlConfiguration write(Saved contest) {
         YamlConfiguration yaml = new YamlConfiguration();
         ContestEvent event = contest.event();
         yaml.set("event.id", event.id());
@@ -150,6 +151,13 @@ public final class RunningContest {
             row.set("profile", entry.profile() == null ? null : entry.profile().toString());
         }
         return yaml;
+    }
+
+    /** Read back what {@link #write} made. */
+    public static Saved read(String yaml) throws InvalidConfigurationException {
+        YamlConfiguration read = new YamlConfiguration();
+        read.loadFromString(yaml);
+        return read(read);
     }
 
     static Saved read(YamlConfiguration yaml) {

@@ -44,6 +44,7 @@ public final class Settings extends YamlFile {
     /** @throws BadYamlException when config.yml does not parse: the shipped one could mean another database */
     public Settings(Plugin plugin) throws BadYamlException {
         super(plugin, "config.yml", true);
+        addNewSettings("sounds");   // a sound whose line was removed is silent
         this.owner = plugin;
     }
 
@@ -60,6 +61,18 @@ public final class Settings extends YamlFile {
     /** All that decides when contests start, to tell whether a reload changed it. */
     public String scheduleKey() {
         return scheduleMode() + " " + intervalMillis() + " " + offsetMillis() + " " + scheduleZone() + " " + breakMillis();
+    }
+
+    /** Whether one contest runs over all servers on the same MySQL database. Read once, at startup. */
+    public boolean shareContests() {
+        return yaml().getBoolean("network.shared-contests", false);
+    }
+
+    /** The settings servers that share contests must have in common. */
+    public String sharedKey() {
+        return scheduleKey() + " " + selection() + " " + scoring() + " " + lockIn() + " " + minimumScore() + " "
+                + defaultDuration() + " " + defaultCountdown() + " " + scoringPlaceholder() + " " + maxPlaceholderGain() + " "
+                + maxBreaksPerSecond() + " " + countRegenZones() + " " + requirements();
     }
 
     /** Contests start every this long, on the clock (interval mode). */
@@ -234,6 +247,10 @@ public final class Settings extends YamlFile {
         checkChoice(out, "display.boss-bar.color", yaml.getString("display.boss-bar.color"), BossBar.Color.NAMES.keys());
         checkChoice(out, "display.boss-bar.overlay", yaml.getString("display.boss-bar.overlay"), BossBar.Overlay.NAMES.keys());
         checkChoice(out, "contest.on-shutdown", yaml.getString("contest.on-shutdown", "end"), List.of("end", "cancel"));
+        if (yaml.getBoolean("network.shared-contests") && !"mysql".equalsIgnoreCase(yaml.getString("storage.type", "").trim())) {
+            out.add("config.yml: network.shared-contests needs storage.type mysql, with the same database on every server;"
+                    + " this server runs its contests alone");
+        }
         for (String path : List.of("schedule.interval", "schedule.offset", "schedule.break",
                 "contest.default-duration", "contest.default-countdown")) {
             checkDuration(out, path, yaml.getString(path));

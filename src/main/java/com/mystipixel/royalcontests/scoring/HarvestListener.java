@@ -20,7 +20,10 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginManager;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -31,13 +34,25 @@ import java.util.UUID;
  * {@code natural-only} crops), the player is in survival or adventure, and it isn't in a RoyalRegen zone
  * (unless {@code scoring.count-regen-zones} is on).
  *
- * <p>Points: {@code blocks} per block, {@code drops} per crop item dropped (so Fortune counts),
+ * <p>Points: {@code blocks} per block, {@code drops} per crop item dropped (so Fortune counts), also
+ * when a plugin puts the drops straight into an inventory or a sack,
  * {@code placeholder} from a collection plugin.
  */
 public final class HarvestListener implements Listener {
 
     // a break waiting for its drops, in drops mode; keyed by block position
-    private record PendingDrops(Participant entry, CropType crop, int stackedAbove) {
+    private static final class PendingDrops {
+        private final Participant entry;
+        private final CropType crop;
+        private final int stackedAbove;
+        // the most crop items seen among the drops so far
+        private long most;
+
+        PendingDrops(Participant entry, CropType crop, int stackedAbove) {
+            this.entry = entry;
+            this.crop = crop;
+            this.stackedAbove = stackedAbove;
+        }
     }
 
     // the world too: Garden worlds share coordinates
@@ -100,7 +115,11 @@ public final class HarvestListener implements Listener {
             case PLACEHOLDER -> contests.score(player, crop, 0);
             case DROPS -> {
                 Participant entry = contests.score(player, crop, 0);
-                if (entry != null && baseCounts) {
+                if (entry != null && baseCounts && !event.isDropItems()) {
+                    // no drop event will come: a plugin hands the drops over itself
+                    long own = cropItems(crop, block.getDrops(player.getInventory().getItemInMainHand(), player));
+                    contests.award(player, entry, own + stacked);
+                } else if (entry != null && baseCounts) {
                     pending.put(BlockKey.of(block), new PendingDrops(entry, crop, stacked));
                 } else if (entry != null) {
                     contests.award(player, entry, stacked);
@@ -128,24 +147,45 @@ public final class HarvestListener implements Listener {
     }
 
     /**
-     * Drops mode: count what actually dropped. Runs at {@code MONITOR}, so a plugin that pockets drops
-     * earlier (auto-pickup, sacks) leaves nothing to count; use placeholder scoring with those.
+     * Drops mode: count what the block dropped. Asked at every priority, because plugins change the drops at
+     * different ones: some add to them, and auto-pickup and sacks take them away, or cancel the event once they
+     * have handed them over. The most there ever was is what the player got.
      */
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onDrops(BlockDropItemEvent event) {
-        PendingDrops drops = pending.remove(BlockKey.of(event.getBlock()));
+    public void listenForDrops(Plugin owner, PluginManager plugins) {
+        for (EventPriority priority : EventPriority.values()) {
+            plugins.registerEvent(BlockDropItemEvent.class, this, priority, (listener, event) -> {
+                if (event instanceof BlockDropItemEvent drop) {
+                    onDrops(drop, priority == EventPriority.MONITOR);
+                }
+            }, owner, false);
+        }
+    }
+
+    private void onDrops(BlockDropItemEvent event, boolean last) {
+        if (pending.isEmpty()) {
+            return;
+        }
+        BlockKey key = BlockKey.of(event.getBlock());
+        PendingDrops drops = pending.get(key);
         if (drops == null) {
             return;
         }
+        drops.most = Math.max(drops.most, cropItems(drops.crop, event.getItems().stream().map(Item::getItemStack).toList()));
+        if (last) {
+            pending.remove(key);
+            // The column above falls as physics drops, which fire no event of their own: count one each.
+            contests.award(event.getPlayer(), drops.entry, drops.most + drops.stackedAbove);
+        }
+    }
+
+    static long cropItems(CropType crop, Collection<ItemStack> items) {
         long count = 0;
-        for (Item item : event.getItems()) {
-            ItemStack stack = item.getItemStack();
-            if (drops.crop().drops().contains(stack.getType())) {
+        for (ItemStack stack : items) {
+            if (crop.drops().contains(stack.getType())) {
                 count += stack.getAmount();
             }
         }
-        // The column above falls as physics drops, which fire no event of their own: count one each.
-        contests.award(event.getPlayer(), drops.entry(), count + drops.stackedAbove());
+        return count;
     }
 
     /** Bone meal can be switched off in contest worlds while a contest runs. */
@@ -158,7 +198,7 @@ public final class HarvestListener implements Listener {
         }
     }
 
-    /** Forget breaks whose drops never came (creative, cancelled drops), so the map cannot grow. */
+    /** Forget breaks whose drops never came (creative, say), so the map cannot grow. */
     public void clearStale() {
         pending.clear();
     }

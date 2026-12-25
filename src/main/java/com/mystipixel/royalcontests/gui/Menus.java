@@ -174,13 +174,13 @@ public final class Menus {
                     "%event%", contest.event().displayName(), "%crops%", contests.cropNames(contest.crops()),
                     "%time%", time);
         }
-        ContestService.Planned next = contests.next(System.currentTimeMillis());
+        ContestService.Planned next = contests.next(contests.now());
         if (next == null) {
             return Items.build(section(base + "contest-manual"), Material.HAY_BLOCK);
         }
         return Items.build(section(base + "contest-idle"), Material.HAY_BLOCK,
                 "%event%", next.event().displayName(), "%crops%", contests.cropNames(next.crops()),
-                "%time%", Durations.format(next.startAt() - System.currentTimeMillis()),
+                "%time%", Durations.format(next.startAt() - contests.now()),
                 "%at%", when(next.startAt()));
     }
 
@@ -386,7 +386,7 @@ public final class Menus {
     public void openCalendar(Player player) {
         Menu menu = menu("calendar", 3);
         List<ContestService.Planned> upcoming = contests.upcoming(settings.calendarSize());
-        long now = System.currentTimeMillis();
+        long now = contests.now();
         int slot = 0;
         for (ContestService.Planned planned : upcoming) {
             if (slot >= menu.size() - 9) {

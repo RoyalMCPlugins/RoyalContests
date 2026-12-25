@@ -9,6 +9,8 @@ import java.util.UUID;
 /**
  * A contest has ended with results. Not fired for a cancelled one. The results are being saved: a reward may
  * not be claimable yet. Can fire while the server is stopping, when a running contest is paid out.
+ *
+ * <p>When servers share contests ({@link RoyalContestsApi#isShared()}), it fires on each of them with the same results.
  */
 public final class ContestEndEvent extends Event {
 

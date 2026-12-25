@@ -92,10 +92,7 @@ public final class RewardService {
             running.clear();
             return;
         }
-        List<Database.Placing> rows = new ArrayList<>(placings.size());
-        for (Placing placing : placings) {
-            rows.add(new Database.Placing(placing.result(), reward(placing)));
-        }
+        List<Database.Placing> rows = rows(placings);
         // a copy on disk first, dropped once the database has the results: a crash or an outage in between
         // loses nothing. Only then is the running contest forgotten.
         if (shuttingDown) {
@@ -103,6 +100,34 @@ public final class RewardService {
         } else {
             running.onFiles(() -> unsaved.write(rows))
                     .thenAccept(copy -> save(placings, rows, ladder, running, copy, false));
+        }
+    }
+
+    /** Placings as they are stored, each with its reward. Any thread. */
+    public List<Database.Placing> rows(List<Placing> placings) {
+        List<Database.Placing> rows = new ArrayList<>(placings.size());
+        for (Placing placing : placings) {
+            rows.add(new Database.Placing(placing.result(), reward(placing)));
+        }
+        return rows;
+    }
+
+    /** The results of a shared contest are stored, by whichever server: tell the players who are on this one. */
+    public void announceShared(List<Placing> placings, List<Database.Recorded> recorded) {
+        for (int i = 0; i < placings.size(); i++) {
+            Placing placing = placings.get(i);
+            Database.Recorded stored = recorded.get(i);
+            UUID player = placing.result().player();
+            if (Bukkit.getPlayer(player) == null) {
+                continue;
+            }
+            if (stored.rewardId() <= 0 || !settings.autoClaim()) {
+                announce(placing, reward(placing), stored, true);
+                continue;
+            }
+            // the reward as it was stored, since it is given now
+            database.pending(player).thenAccept(waiting -> onMain(() -> announce(placing, waiting.stream()
+                    .filter(reward -> reward.id() == stored.rewardId()).findFirst().orElse(null), stored, false)));
         }
     }
 
@@ -241,7 +266,7 @@ public final class RewardService {
                 actions(bracket, result, placing.cropName()), System.currentTimeMillis(), placing.profile());
     }
 
-    private void announce(Placing placing, PendingReward reward, Database.Recorded recorded, boolean shuttingDown) {
+    private void announce(Placing placing, PendingReward reward, Database.Recorded recorded, boolean toClaimLater) {
         Result result = placing.result();
         cache.invalidate(result.player());
         Player player = Bukkit.getPlayer(result.player());
@@ -254,7 +279,7 @@ public final class RewardService {
         if (reward == null || recorded.rewardId() <= 0) {
             return;
         }
-        if (settings.autoClaim() && !shuttingDown && canClaimNow(player, reward) && hasRoom(player)) {
+        if (settings.autoClaim() && !toClaimLater && canClaimNow(player, reward) && hasRoom(player)) {
             claim(player, reward.withId(recorded.rewardId()), ignored -> { });
         } else {
             lang.send(player, "reward-waiting", "%bracket%", placing.bracket().displayName(),

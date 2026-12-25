@@ -44,7 +44,8 @@ contest:
   minimum-score: 100
   # A restart mid-contest: "end" pays it out as it stands, "cancel" drops it.
   # After a crash the contest carries on with the scores saved up to 30 seconds before,
-  # or, if its time is over by then, this setting decides.
+  # or, if its time is over by then, this setting decides. A contest shared by several
+  # servers (network.shared-contests) goes on without this one.
   on-shutdown: end
   # Block bone meal in contest worlds while a contest runs.
   disable-bone-meal: false
@@ -59,8 +60,8 @@ contest:
 # within about two seconds of a break that passes all of that.
 scoring:
   # blocks:      `points` per block broken (crops.yml).
-  # drops:       crop items that actually drop, so Fortune counts. Plugins that pocket
-  #              drops (auto-pickup, sacks) hide them; use placeholder mode with those.
+  # drops:       crop items the block drops, so Fortune counts. Drops that a plugin puts
+  #              straight into the inventory or a sack (auto-pickup, telekinesis) count.
   # placeholder: how much a collection placeholder grows while the contest runs.
   #              Needs PlaceholderAPI. A reading adds only what it rose above the
   #              highest one so far. A RoyalSkyblock profile switch starts a new
@@ -139,3 +140,11 @@ storage:
     # Seconds to wait for a row another server holds.
     lock-wait-seconds: 10
     properties: "useSSL=false&allowPublicKeyRetrieval=true"
+
+network:
+  # true: every server that uses the same MySQL database and has this on runs one contest
+  # together, with one leaderboard and one set of rewards. Needs storage.type mysql. Give
+  # all of them the same crops.yml, events.yml, brackets.yml and schedule, and install the
+  # plugins your rewards need on each. Restart the server after changing it.
+  # false: each server runs its own contests.
+  shared-contests: false

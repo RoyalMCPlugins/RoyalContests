@@ -49,7 +49,7 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.0</version>
+            <version>2026.52.1</version>
         </dependency>
         <!-- Provided, not shaded: Paper downloads it at runtime from plugin.yml's `libraries:`. -->
         <dependency>

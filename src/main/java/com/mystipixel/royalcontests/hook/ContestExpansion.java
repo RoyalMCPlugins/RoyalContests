@@ -98,14 +98,14 @@ public final class ContestExpansion extends PlaceholderExpansion {
             case "next_event":
             case "next_crops":
             case "next_in": {
-                ContestService.Planned next = contests.next(System.currentTimeMillis());
+                ContestService.Planned next = contests.next(contests.now());
                 if (next == null) {
                     return "";
                 }
                 return switch (key) {
                     case "next_event" -> next.event().displayName();
                     case "next_crops" -> contests.cropNames(next.crops());
-                    default -> Durations.format(next.startAt() - System.currentTimeMillis());
+                    default -> Durations.format(next.startAt() - contests.now());
                 };
             }
             default:

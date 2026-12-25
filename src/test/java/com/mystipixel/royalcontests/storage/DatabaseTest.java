@@ -58,7 +58,7 @@ class DatabaseTest {
     }
 
     // set ROYALCONTESTS_TEST_MYSQL to host:port of an empty MySQL (root, no password) to test against it
-    private static YamlConfiguration mysql() throws Exception {
+    static YamlConfiguration mysql() throws Exception {
         String address = System.getenv("ROYALCONTESTS_TEST_MYSQL");
         if (address == null) {
             return null;

@@ -21,7 +21,7 @@ CI builds every push (`.github/workflows/build.yml`).
 
 | File | What it holds |
 |---|---|
-| `config.yml` | schedule, contest rules, scoring mode, requirements, display, sounds, storage |
+| `config.yml` | schedule, contest rules, scoring mode, requirements, display, sounds, storage, network |
 | `crops.yml` | what counts as each crop: blocks, drops, collection id, points, ripeness and placement rules |
 | `events.yml` | the kinds of contest: crops (or N random of them), duration, countdown, worlds, rotation |
 | `brackets.yml` | reward brackets, best first: top-percent / top-positions, commands, messages |
@@ -36,6 +36,9 @@ brackets it started with. A file with a YAML error is not reloaded; its last goo
 At startup a YAML error in `config.yml`, `crops.yml`, `events.yml`, `brackets.yml` or `shop.yml` stops the plugin,
 so it never opens the wrong database or pays default rewards. The console names the file and line. The
 two text files fall back to the shipped text instead.
+
+New settings are added to `config.yml` at startup after an update, with their comments. Your own lines are not changed,
+and the file from before is kept next to it as `config.yml.bak-<date>`. The other files are never added to.
 
 ## How it works
 
@@ -52,8 +55,9 @@ marked `natural-only`), the player isn't in creative, and it isn't inside a Roya
 `scoring.count-regen-zones: true` to count those). Sugar cane and cactus count the whole
 column that falls, without the blocks a player placed. Placed blocks are tracked per chunk and follow pistons.
 
-**Scoring modes.** `blocks`: points per block. `drops`: crop items actually dropped, so Fortune
-counts. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
+**Scoring modes.** `blocks`: points per block. `drops`: crop items the block drops, so Fortune
+counts. Drops that a plugin puts straight into the inventory or a sack (auto-pickup, telekinesis) count too; so do those of a plugin that switches a
+block's drops off, since the two look the same. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
 while the contest runs. A gain counts only within about two seconds of a break that counts itself, so
 farming elsewhere adds nothing. A reading adds only what it rose above the highest one so far, and a
 RoyalSkyblock profile switch starts a new baseline, so switching to a richer profile adds nothing and
@@ -125,6 +129,36 @@ not reported. Without EconGuard nothing changes.
 **Crashes.** The running contest is saved to `running-contest.yml` every 30 seconds. After a crash it
 carries on with those scores, or is paid out (or dropped, per `contest.on-shutdown`) if its time is over.
 
+## One contest on several servers
+
+Off by default. To let the servers of a network compete in the same contest, with one leaderboard and one set
+of rewards:
+
+1. Set `storage.type: mysql` on every server, all with the same database.
+2. Give them the same `crops.yml`, `events.yml`, `brackets.yml` and `shop.yml`, and the same `schedule`,
+   `contest`, `scoring` and `requirements` settings in `config.yml`. Only `contest.worlds` can differ. If you use RoyalMayors
+   or RoyalSkyblock, all of them need it, sharing its data too.
+3. Set `network.shared-contests: true` on each and restart it.
+
+Whichever server is first starts and ends each contest; no server is special, and any of them can be off. The
+servers hear of each other's scores within a second or two. Players keep their entry, crop and score when they
+switch servers. `/royalcontests` works on the shared contest from any server.
+
+- A server that stops leaves its scores behind and the contest goes on elsewhere. If all of them are off when it
+  ends, the first one back pays it out (or drops it with `contest.on-shutdown: cancel`).
+- When time is up, the results wait for every server to send its last scores: usually a second or two, and
+  twenty when one crashed or lost its connection. If the database is away, scores are kept and sent once it is
+  back, and the twenty seconds only start then. A server that still doesn't answer loses what it could not send.
+- If the results can't be stored, the servers keep trying, and no other contest starts until it works or staff run
+  `/royalcontests cancel`.
+- With placeholder scoring, gains in the first five seconds after joining a server don't count.
+- A reward is claimed once, on whichever server the player is, so its commands have to work on all of them.
+- The console says when another server has different files.
+
+A contest that was running on a single server when you switch this on is ended at the restart, as
+`contest.on-shutdown` says. Turning it off again gives each server its own contests; results, medals and rewards
+stay. Run `/royalcontests stop` first: a contest still open then waits, unpaid, until you switch it on again.
+
 ## Commands and permissions
 
 | Command | Permission | |
@@ -160,6 +194,10 @@ In `com.mystipixel.royalcontests.api`; use everything on the main thread.
 - `ContestEndEvent`: a contest ended, with every player's score, place and bracket.
 - `RoyalContestsApi`: `isRunning()`, `runningCrops()`, `score(uuid)`, `medals(uuid, "gold")`, and
   `takeMedals` / `giveMedals(uuid, gold, silver, bronze)`, whose future says whether it was done.
+
+With `network.shared-contests` the start and end events fire on every server, with the same contest id and results.
+If your plugin pays for a result, do it only for players online on its server, or once per contest id
+(`RoyalContestsApi.isShared()` tells).
 
 ## Coming from JacobsContest
 
