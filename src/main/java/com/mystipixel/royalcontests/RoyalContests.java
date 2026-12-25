@@ -114,7 +114,7 @@ public final class RoyalContests extends JavaPlugin {
                 running, display, profiles, new MayorPerks(getLogger()));
         if (settings.shareContests() && database.isMysql()) {
             try {
-                contests.share(new SharedContests(this, database, rewards::keep, this::sharedFiles));
+                contests.share(new SharedContests(this, database, this::sharedFiles));
             } catch (SQLException failed) {
                 Startup.fail(this, "Could not set up the shared contests in the database", failed);
                 return;

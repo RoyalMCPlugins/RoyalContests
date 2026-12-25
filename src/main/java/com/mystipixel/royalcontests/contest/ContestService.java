@@ -128,7 +128,7 @@ public final class ContestService implements Listener {
     private boolean closed;
     // shared: entries that went to another profile, which the database doesn't know yet, in order
     private final List<Move> moves = new ArrayList<>();
-    private final List<Move> failedMoves = new ArrayList<>();
+    private boolean storingMove;
     // shared: asked the database to start a contest, and not heard back
     private boolean beginning;
 
@@ -730,9 +730,7 @@ public final class ContestService implements Listener {
             } else {
                 contest.endAt(mine.endAt());
                 contest.merge(shared.server(), moved(view.scores()), view.outs());
-                List<Move> again = List.copyOf(failedMoves);
-                failedMoves.clear();
-                again.forEach(this::store);
+                storeMoves();
             }
         }
         if (contest == null && view.open() != null) {
@@ -780,7 +778,6 @@ public final class ContestService implements Listener {
     private void clear() {
         contest = null;
         moves.clear();
-        failedMoves.clear();
         closed = false;
         state = State.IDLE;
         display.clear();
@@ -1060,21 +1057,25 @@ public final class ContestService implements Listener {
             return;
         }
         if (shared != null) {
-            Move move = new Move(contest, player, from, to);
-            moves.add(move);
-            store(move);
+            moves.add(new Move(contest, player, from, to));
+            storeMoves();
         }
         move(contest, player, from, to);
     }
 
     // until the database has it, the scores it answers with are put right here, see follow()
-    private void store(Move move) {
+    private void storeMoves() {
+        if (storingMove || moves.isEmpty()) {
+            return;
+        }
+        Move move = moves.get(0);   // one by one, as a later one may start where an earlier one ends
+        storingMove = true;
         shared.main(shared.store().moved(move.contest().id(), move.player(), move.from(), move.to()))
                 .whenComplete((done, error) -> {
+                    storingMove = false;
                     if (error == null) {
                         moves.remove(move);
-                    } else {
-                        failedMoves.add(move);
+                        storeMoves();
                     }
                 });
     }

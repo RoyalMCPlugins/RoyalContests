@@ -146,6 +146,8 @@ switch servers. `/royalcontests` works on the shared contest from any server.
 - When time is up, the results wait for every server to send its last scores: usually a second or two, and
   twenty when one crashed or lost its connection. If the database is away, scores are kept and sent once it is
   back, and the twenty seconds only start then. A server that still doesn't answer loses what it could not send.
+- If the results can't be stored, the servers keep trying, and no other contest starts until it works or staff run
+  `/royalcontests cancel`.
 - With placeholder scoring, gains in the first five seconds after joining a server don't count.
 - A reward is claimed once, on whichever server the player is, so its commands have to work on all of them.
 - The console says when another server has different files.

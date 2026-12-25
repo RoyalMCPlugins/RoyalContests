@@ -7,7 +7,6 @@ import com.mystipixel.royalcontests.storage.Database.Placing;
 import com.mystipixel.royalcontests.storage.Database.Recorded;
 import com.mystipixel.royalcontests.storage.Records.Result;
 
-import java.io.File;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -42,9 +41,9 @@ public final class SharedStore {
      * to work them out: after an outage of the database, every server gets this long to come back.
      */
     static final long LONGEST_WAIT = 20_000L;
-    // tries to store the results before they are kept in a file instead
+    // tries to store the results, one a second
     private static final int TRIES = 5;
-    // and how long to wait between tries after that
+    // before waiting this long between them
     private static final long REST = 30_000L;
     private static final long DAY = 86_400_000L;
 
@@ -87,25 +86,16 @@ public final class SharedStore {
         List<Placing> placings(List<Score> scores, List<Out> outs, long finishedAt);
     }
 
-    /** Keeps results the database refuses in a file. */
-    public interface Keeper {
-        /** The file, or null if it couldn't be written. */
-        File keep(List<Placing> placings);
-    }
-
-    private final Keeper keeper;
     // of the contest whose results couldn't be stored; only used on the database worker
     private String failedContest;
     private int failures;
     private long lastTry;
-    private File kept;
     private final Database database;
     private final String server;
     private final String name;
 
     /** @param server unique to this start of this server; @param name what staff know it by */
-    public SharedStore(Database database, String server, String name, Keeper keeper) {
-        this.keeper = keeper;
+    public SharedStore(Database database, String server, String name) {
         this.database = database;
         this.server = server;
         this.name = name;
@@ -247,13 +237,12 @@ public final class SharedStore {
         }
     }
 
-    // a failure here must not keep the servers from hearing of each other, nor hold up the contests to come
+    // a failure here must not keep the servers from hearing of each other
     private Exception tryToFinish(Connection c, String contest, Finisher finisher, ToIntFunction<String> bracketRank,
                                   boolean dropUnseen, long now) {
         if (!contest.equals(failedContest)) {
             failedContest = contest;
             failures = 0;
-            kept = null;
         } else if (failures >= TRIES && now - lastTry < REST) {
             return null;
         }
@@ -266,43 +255,9 @@ public final class SharedStore {
             });
             return null;
         } catch (SQLException | RuntimeException failed) {
-            if (++failures >= TRIES) {
-                try {
-                    Database.transaction(c, () -> {
-                        keep(c, contest, finisher, now);
-                        return null;
-                    });
-                } catch (SQLException | RuntimeException again) {
-                    failed.addSuppressed(again);
-                }
-            }
-            return failed;
+            failures++;
+            return failed;   // the scores stay stored, so nothing is lost by trying again later
         }
-    }
-
-    /**
-     * The file stays even if the contest can't be closed now, or it isn't known whether it was. Results have the
-     * same time of ending on every try, by which it shows that they are stored already.
-     */
-    private void keep(Connection c, String contest, Finisher finisher, long now) throws SQLException {
-        lock(c);
-        Row row = row(c, "contest_id = ?", contest);
-        if (row == null || row.state() != OPEN) {
-            return;
-        }
-        List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), settlingSince(c, contest, now));
-        if (kept == null && !placings.isEmpty()) {
-            kept = keeper.keep(placings);
-            if (kept == null) {
-                return;
-            }
-        }
-        close(c, contest, ENDED, write(unpaid(placings)), now);
-    }
-
-    // stored or kept some other way, so there is no reward to name
-    private static List<Announced> unpaid(List<Placing> placings) {
-        return placings.stream().map(placing -> new Announced(placing.result(), null, new Recorded(false, -1))).toList();
     }
 
     // when the results were first due; it never changes after that
@@ -350,7 +305,7 @@ public final class SharedStore {
         }
         // a server that stopped properly has no row; one not heard from since may still hold scores
         if (now < settling + LONGEST_WAIT && count(c, "SELECT COUNT(*) FROM shared_servers WHERE "
-                + "seen_at >= (SELECT created_at FROM shared_contests WHERE contest_id = ?) "
+                + "seen_at >= (SELECT created_at - " + GONE_AFTER + " FROM shared_contests WHERE contest_id = ?) "
                 + "AND (closed_contest IS NULL OR closed_contest <> ?)", contest, contest) > 0) {
             return;   // a server's last scores are still to come
         }
@@ -360,10 +315,6 @@ public final class SharedStore {
             return;
         }
         List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), settling);
-        if (Database.alreadyRecorded(c, placings)) {
-            close(c, contest, ENDED, write(unpaid(placings)), now);   // from a file, see keep()
-            return;
-        }
         List<Announced> outcome = new ArrayList<>(placings.size());
         for (Placing placing : placings) {
             Recorded recorded = database.record(c, placing.result(), placing.reward(), bracketRank);

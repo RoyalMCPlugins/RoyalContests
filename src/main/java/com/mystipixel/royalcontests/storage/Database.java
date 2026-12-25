@@ -345,7 +345,7 @@ public final class Database {
         throw new IllegalStateException("recording contest results failed", last);
     }
 
-    static boolean alreadyRecorded(Connection c, List<Placing> placings) throws SQLException {
+    private static boolean alreadyRecorded(Connection c, List<Placing> placings) throws SQLException {
         if (placings.isEmpty()) {
             return false;
         }

@@ -47,15 +47,12 @@ public final class SharedContests {
     private long differingSince;
     private Map<String, String> warnedOf = Map.of();
 
-    /**
-     * @param keeper keeps results the database refuses
-     * @param files  names the content of the files all servers must have in common
-     */
-    public SharedContests(Plugin plugin, Database database, SharedStore.Keeper keeper, Supplier<String> files) throws SQLException {
+    /** @param files names the content of the files all servers must have in common */
+    public SharedContests(Plugin plugin, Database database, Supplier<String> files) throws SQLException {
         this.plugin = plugin;
         this.files = files;
         String address = Bukkit.getIp().isEmpty() ? "port " : Bukkit.getIp() + ":";
-        this.store = new SharedStore(database, server, address + Bukkit.getPort(), keeper);
+        this.store = new SharedStore(database, server, address + Bukkit.getPort());
         store.open();
     }
 
@@ -120,7 +117,8 @@ public final class SharedContests {
             if (now.failure() != null && System.currentTimeMillis() - failureLogged > FAILURE_AGAIN) {
                 failureLogged = System.currentTimeMillis();
                 plugin.getLogger().log(Level.SEVERE, "The results of the shared contest couldn't be stored. It is"
-                        + " tried again; after a few tries they are kept in a file. /royalcontests cancel drops the contest", now.failure());
+                        + " tried again until it works, and no contest starts before that. Its scores are safe in the database."
+                        + " /royalcontests cancel drops the contest without rewards", now.failure());
             }
             view = now;
             compareFiles(now.peers());

@@ -103,16 +103,6 @@ public final class RewardService {
         }
     }
 
-    /** Keep results the database refuses in {@code unsaved-results/}, for the next start. Null if that failed. */
-    public File keep(List<Database.Placing> placings) {
-        File file = unsaved.write(placings);
-        if (file != null) {
-            plugin.getLogger().severe("The database refused the results of a shared contest again and again. They are kept in "
-                    + file.getPath() + " and will be saved when this server next starts; fix the database first.");
-        }
-        return file;
-    }
-
     /** Placings as they are stored, each with its reward. Any thread. */
     public List<Database.Placing> rows(List<Placing> placings) {
         List<Database.Placing> rows = new ArrayList<>(placings.size());

@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +35,6 @@ class SharedStoreTest {
     private Database secondDatabase;
     private SharedStore first;
     private SharedStore second;
-    private final List<List<Database.Placing>> kept = new ArrayList<>();
     private final UUID player = UUID.randomUUID();
 
     @BeforeEach
@@ -46,12 +44,9 @@ class SharedStoreTest {
         firstDatabase.open(storage);
         secondDatabase = new Database(DatabaseTest.plugin(dir.toFile()));
         secondDatabase.open(storage);
-        first = new SharedStore(firstDatabase, "first", "port 1", placings -> {
-            kept.add(placings);
-            return new File("kept.yml");
-        });
+        first = new SharedStore(firstDatabase, "first", "port 1");
         first.open();
-        second = new SharedStore(secondDatabase, "second", "port 2", placings -> null);
+        second = new SharedStore(secondDatabase, "second", "port 2");
         second.open();
     }
 
@@ -196,33 +191,17 @@ class SharedStoreTest {
     }
 
     @Test
-    void resultsTheDatabaseRefusesDontBlockTheNextContest() {
+    void resultsTheDatabaseRefusedAreStoredOnceItTakesThem() {
         begin(first, Origin.INTERVAL, 0, -1);
         sync(first, ID, false, score("first", 5));
         first.leave(new Update(ID, List.of(), false)).join();
-        View view = refuse(second);
-        assertEquals(SharedStore.OPEN, view.mine().state(), "it couldn't be kept in a file either");
-        second.leave(new Update(ID, List.of(), false)).join();
-        view = refuse(first);
-        assertEquals(SharedStore.ENDED, view.mine().state());
-        assertEquals(-1, view.outcome().get(0).recorded().rewardId());
+        assertEquals(SharedStore.OPEN, refuse(second).mine().state());
         assertEquals(0, firstDatabase.pending(player).join().size());
-        assertEquals(1, kept.size(), "one file, however often it was tried");
-        long ended = kept.get(0).get(0).result().finishedAt();
-        assertEquals(ended, view.outcome().get(0).result().finishedAt());
-        assertTrue(begin(second, Origin.MANUAL, 60_000, -1));
-    }
-
-    @Test
-    void resultsAlreadySavedFromAFileAreNotPaidAgain() throws Exception {
-        begin(first, Origin.INTERVAL, 0, -1);
-        first.leave(new Update(ID, List.of(score("first", 5)), false)).join();
-        try (var c = firstDatabase.connection(); var s = c.createStatement()) {
-            s.executeUpdate("UPDATE shared_contests SET settling_since = 1234");
-        }
-        firstDatabase.record(placings(List.of(score("first", 5)), List.of(), 1234), id -> 0, true, true).join();
-        assertEquals(SharedStore.ENDED, sync(second, ID, true).mine().state());
+        assertNull(sync(second, ID, true).failure(), "it waits before trying again");
+        second.leave(new Update(ID, List.of(), false)).join();
+        assertEquals(SharedStore.ENDED, sync(first, ID, true).mine().state());
         assertEquals(1, firstDatabase.pending(player).join().size());
+        assertTrue(begin(second, Origin.MANUAL, 60_000, -1));
     }
 
     private View refuse(SharedStore store) {
