@@ -59,8 +59,8 @@ contest:
 # within about two seconds of a break that passes all of that.
 scoring:
   # blocks:      `points` per block broken (crops.yml).
-  # drops:       crop items that actually drop, so Fortune counts. Plugins that pocket
-  #              drops (auto-pickup, sacks) hide them; use placeholder mode with those.
+  # drops:       crop items the block drops, so Fortune counts. Drops that a plugin puts
+  #              straight into the inventory or a sack (auto-pickup, telekinesis) count.
   # placeholder: how much a collection placeholder grows while the contest runs.
   #              Needs PlaceholderAPI. A reading adds only what it rose above the
   #              highest one so far. A RoyalSkyblock profile switch starts a new

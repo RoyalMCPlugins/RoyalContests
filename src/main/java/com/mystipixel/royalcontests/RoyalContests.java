@@ -148,6 +148,7 @@ public final class RoyalContests extends JavaPlugin {
         }
         plugins.registerEvents(placed, this);
         plugins.registerEvents(harvests, this);
+        harvests.listenForDrops(this, plugins);
         plugins.registerEvents(cache, this);
         plugins.registerEvents(contests, this);
         plugins.registerEvents(new RewardReminder(this, settings, lang, cache), this);

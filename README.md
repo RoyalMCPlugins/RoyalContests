@@ -52,8 +52,8 @@ marked `natural-only`), the player isn't in creative, and it isn't inside a Roya
 `scoring.count-regen-zones: true` to count those). Sugar cane and cactus count the whole
 column that falls, without the blocks a player placed. Placed blocks are tracked per chunk and follow pistons.
 
-**Scoring modes.** `blocks`: points per block. `drops`: crop items actually dropped, so Fortune
-counts. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
+**Scoring modes.** `blocks`: points per block. `drops`: crop items the block drops, so Fortune
+counts. Drops that a plugin puts straight into the inventory or a sack (auto-pickup, telekinesis) count too. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
 while the contest runs. A gain counts only within about two seconds of a break that counts itself, so
 farming elsewhere adds nothing. A reading adds only what it rose above the highest one so far, and a
 RoyalSkyblock profile switch starts a new baseline, so switching to a richer profile adds nothing and
