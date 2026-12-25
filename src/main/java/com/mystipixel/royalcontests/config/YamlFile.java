@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.config;
 
+import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.config.Yaml;
@@ -51,6 +52,15 @@ public class YamlFile {
 
     public static YamlFile text(Plugin plugin, String name) {
         return new YamlFile(plugin, name);
+    }
+
+    /**
+     * Adds settings that are newer than the admin's file to it, with their comments. At startup only.
+     *
+     * @param leftOut settings that are never added, because a file without them means something
+     */
+    protected void addNewSettings(String... leftOut) {
+        MissingKeys.in(file).leaveOut(leftOut).applyAndLog();
     }
 
     /** Read the file again. False when it could not be read; the copy from before stays in use. */
