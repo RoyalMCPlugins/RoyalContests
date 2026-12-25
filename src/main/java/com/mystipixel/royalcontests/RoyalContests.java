@@ -14,6 +14,7 @@ import com.mystipixel.royalcontests.contest.ContestDisplay;
 import com.mystipixel.royalcontests.contest.ContestEvent;
 import com.mystipixel.royalcontests.contest.ContestService;
 import com.mystipixel.royalcontests.contest.EventRegistry;
+import com.mystipixel.royalcontests.contest.SharedContests;
 import com.mystipixel.royalcontests.crop.CropRegistry;
 import com.mystipixel.royalcontests.crop.PlacedBlocks;
 import com.mystipixel.royalcontests.gui.Menu;
@@ -31,6 +32,7 @@ import com.mystipixel.royalcontests.storage.Database;
 import com.mystipixel.royalcontests.storage.RewardReminder;
 import com.mystipixel.royalcontests.storage.RewardService;
 import com.mystipixel.royalcontests.storage.RunningContest;
+import com.mystipixel.royalcontests.storage.SharedStore;
 import com.mystipixel.royalcontests.storage.StatsCache;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
@@ -39,6 +41,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -69,6 +72,7 @@ public final class RoyalContests extends JavaPlugin {
     private RewardService rewards;
     private MedalService medals;
     private RunningContest running;
+    private String sharedFiles;
 
     @Override
     public void onEnable() {
@@ -108,6 +112,19 @@ public final class RoyalContests extends JavaPlugin {
         this.running = new RunningContest(getDataFolder(), getLogger());
         this.contests = new ContestService(this, settings, lang, crops, events, brackets, rewards,
                 running, display, profiles, new MayorPerks(getLogger()));
+        if (settings.shareContests() && database.isMysql()) {
+            try {
+                contests.share(new SharedContests(this, database, this::sharedFiles));
+            } catch (SQLException failed) {
+                Startup.fail(this, "Could not set up the shared contests in the database", failed);
+                return;
+            }
+            getLogger().info("Contests are shared with every server on this database that has network.shared-contests on.");
+        } else if (database.isMysql()) {
+            SharedStore.leftOpen(database).thenAccept(open -> open.forEach(id -> getLogger().warning("Contest " + id
+                    + " was still running when network.shared-contests was switched off, so nobody has been paid for it."
+                    + " Switch it on again and restart to have it paid out.")));
+        }
         PlacedBlocks placed = new PlacedBlocks(this, contests::tracksPlacement);
         this.regenZones = new RegenZones(getLogger());
         regenZones.hook(getServer().getPluginManager());
@@ -175,6 +192,16 @@ public final class RoyalContests extends JavaPlugin {
                 + ", scoring " + settings.scoring().name().toLowerCase() + ".");
     }
 
+    // tells the servers that share contests whether they have the same files, without comparing them line by line
+    private String sharedFiles() {
+        if (sharedFiles == null) {
+            sharedFiles = UUID.nameUUIDFromBytes(String.join("\n", settings.sharedKey(), crops.file().yaml().saveToString(),
+                    events.file().yaml().saveToString(), brackets.file().yaml().saveToString(), shop.file().yaml().saveToString())
+                    .getBytes(StandardCharsets.UTF_8)).toString();
+        }
+        return sharedFiles;
+    }
+
     private void pruneHistory() {
         int days = settings.historyDays();
         // the stored results are how a file that is saved again is recognised
@@ -208,6 +235,7 @@ public final class RoyalContests extends JavaPlugin {
         events.reload();
         brackets.reload();
         shop.reload();
+        sharedFiles = null;
         menus.reload();
         cache.restartRefresh();
         regenZones.hook(getServer().getPluginManager());

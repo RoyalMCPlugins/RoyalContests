@@ -29,6 +29,11 @@ public final class RoyalContestsApi {
         medals = medalService;
     }
 
+    /** Whether several servers run these contests together ({@code network.shared-contests}). */
+    public static boolean isShared() {
+        return contests != null && contests.isShared();
+    }
+
     /** Whether a contest is running. Main thread. */
     public static boolean isRunning() {
         ContestService service = contests;

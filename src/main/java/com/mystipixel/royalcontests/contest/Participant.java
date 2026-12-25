@@ -12,7 +12,15 @@ public final class Participant {
     private final String crop;
     // the RoyalSkyblock profile this entry belongs to; null without profiles
     private UUID profile;
+    private final long joinedAt;
+    // scored on this server
     private long score;
+    // scored on the other servers that share the contest; can be below zero when staff took points off there
+    private long elsewhere;
+    // whether they scored here, or staff changed their score here
+    private boolean here;
+    // the last of `score` the shared database has; null for nothing yet
+    private Long stored;
     // the highest placeholder reading so far, or Long.MIN_VALUE when the next one is a new baseline
     private long highest = Long.MIN_VALUE;
     // when a break of theirs last passed every check, for placeholder scoring
@@ -22,10 +30,11 @@ public final class Participant {
     private int refused;
 
     public Participant(UUID player, String name, String crop) {
-        this(player, name, crop, null);
+        this(player, name, crop, null, 0);
     }
 
-    public Participant(UUID player, String name, String crop, UUID profile) {
+    public Participant(UUID player, String name, String crop, UUID profile, long joinedAt) {
+        this.joinedAt = joinedAt;
         this.profile = profile;
         this.player = player;
         this.name = name;
@@ -53,16 +62,46 @@ public final class Participant {
         this.profile = profile;
     }
 
+    public long joinedAt() {
+        return joinedAt;
+    }
+
+    /** All they scored, on every server. */
     public long score() {
-        return score;
+        return score + elsewhere;
     }
 
     public void add(long points) {
         this.score += points;
+        this.here = true;
     }
 
     public void setScore(long score) {
-        this.score = Math.max(0, score);
+        this.score = Math.max(0, score) - elsewhere;
+        this.here = true;
+    }
+
+    /** They entered on this server, which now has an entry of its own to tell the others of. */
+    void enteredHere() {
+        here = true;
+    }
+
+    /** What this server has to tell of them, or null when they never scored here. */
+    SharedScores.Score hereOn(String server) {
+        return here ? new SharedScores.Score(server, player, name, crop, profile, joinedAt, score) : null;
+    }
+
+    /** The shared contest puts them at this score over all servers. */
+    void total(long total) {
+        elsewhere = total - score;
+    }
+
+    boolean unstored() {
+        return here && (stored == null || stored != score);
+    }
+
+    void stored(long score) {
+        stored = score;
     }
 
     /** Whether the next placeholder reading only sets a baseline, as the first one does. */
