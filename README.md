@@ -37,6 +37,9 @@ At startup a YAML error in `config.yml`, `crops.yml`, `events.yml`, `brackets.ym
 so it never opens the wrong database or pays default rewards. The console names the file and line. The
 two text files fall back to the shipped text instead.
 
+New settings are added to `config.yml` at startup after an update, with their comments. Your own lines are not changed,
+and the file from before is kept next to it as `config.yml.bak-<date>`. The other files are never added to.
+
 ## How it works
 
 **Schedule.** `interval` runs contests on the clock (every `schedule.interval`, shifted by `offset`).

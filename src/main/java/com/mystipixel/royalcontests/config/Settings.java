@@ -44,6 +44,7 @@ public final class Settings extends YamlFile {
     /** @throws BadYamlException when config.yml does not parse: the shipped one could mean another database */
     public Settings(Plugin plugin) throws BadYamlException {
         super(plugin, "config.yml", true);
+        addNewSettings("sounds");   // a sound whose line was removed is silent
         this.owner = plugin;
     }
 
