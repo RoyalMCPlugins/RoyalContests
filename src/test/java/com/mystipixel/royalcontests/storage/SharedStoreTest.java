@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,9 +45,9 @@ class SharedStoreTest {
         firstDatabase.open(storage);
         secondDatabase = new Database(DatabaseTest.plugin(dir.toFile()));
         secondDatabase.open(storage);
-        first = new SharedStore(firstDatabase, "first", "port 1");
+        first = new SharedStore(firstDatabase, "first", "port 1", placings -> new File(dir.toFile(), "kept.yml"));
         first.open();
-        second = new SharedStore(secondDatabase, "second", "port 2");
+        second = new SharedStore(secondDatabase, "second", "port 2", placings -> null);
         second.open();
     }
 
@@ -175,6 +176,45 @@ class SharedStoreTest {
         assertEquals(new Score("first", player, "Steve", "wheat", to, 5, 31), sync(second, ID, false).scores().get(0));
         sync(first, ID, false, new Score("first", player, "Steve", "wheat", from, 6, 1));
         assertEquals(from, sync(second, ID, false).scores().get(0).profile(), "a new entry brings its own profile");
+    }
+
+    @Test
+    void aServerThatWentSilentIsWaitedFor() throws Exception {
+        begin(first, Origin.INTERVAL, 60_000, -1);
+        sync(second, ID, false, score("second", 5));
+        try (var c = firstDatabase.connection(); var s = c.createStatement()) {
+            // as after half a minute without the database
+            s.executeUpdate("UPDATE shared_servers SET seen_at = seen_at - 30000");
+            s.executeUpdate("UPDATE shared_contests SET start_at = start_at - 60000, end_at = end_at - 70000");
+        }
+        assertEquals(SharedStore.OPEN, sync(first, ID, true).mine().state());
+        assertEquals(17, sync(second, ID, true, score("second", 17)).outcome().get(0).result().score());
+    }
+
+    @Test
+    void resultsTheDatabaseRefusesDontBlockTheNextContest() {
+        begin(first, Origin.INTERVAL, 0, -1);
+        sync(first, ID, false, score("first", 5));
+        first.leave(new Update(ID, List.of(), false)).join();
+        View view = refuse(second);
+        assertEquals(SharedStore.OPEN, view.mine().state(), "it couldn't be kept in a file either");
+        second.leave(new Update(ID, List.of(), false)).join();
+        view = refuse(first);
+        assertEquals(SharedStore.ENDED, view.mine().state());
+        assertEquals(-1, view.outcome().get(0).recorded().rewardId());
+        assertEquals(0, firstDatabase.pending(player).join().size());
+        assertTrue(begin(second, Origin.MANUAL, 60_000, -1));
+    }
+
+    private View refuse(SharedStore store) {
+        View view = null;
+        for (int i = 0; i < 5; i++) {
+            view = store.sync(new Update(ID, List.of(), true), "files", this::placings, id -> {
+                throw new IllegalStateException("refused");
+            }, false).join();
+            assertNotNull(view.failure());
+        }
+        return view;
     }
 
     @Test

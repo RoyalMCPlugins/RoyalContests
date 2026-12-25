@@ -32,6 +32,7 @@ import com.mystipixel.royalcontests.storage.Database;
 import com.mystipixel.royalcontests.storage.RewardReminder;
 import com.mystipixel.royalcontests.storage.RewardService;
 import com.mystipixel.royalcontests.storage.RunningContest;
+import com.mystipixel.royalcontests.storage.SharedStore;
 import com.mystipixel.royalcontests.storage.StatsCache;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
@@ -113,12 +114,16 @@ public final class RoyalContests extends JavaPlugin {
                 running, display, profiles, new MayorPerks(getLogger()));
         if (settings.shareContests() && database.isMysql()) {
             try {
-                contests.share(new SharedContests(this, database, this::sharedFiles));
+                contests.share(new SharedContests(this, database, rewards::keep, this::sharedFiles));
             } catch (SQLException failed) {
                 Startup.fail(this, "Could not set up the shared contests in the database", failed);
                 return;
             }
             getLogger().info("Contests are shared with every server on this database that has network.shared-contests on.");
+        } else if (database.isMysql()) {
+            SharedStore.leftOpen(database).thenAccept(open -> open.forEach(id -> getLogger().warning("Contest " + id
+                    + " was still running when network.shared-contests was switched off, so nobody has been paid for it."
+                    + " Switch it on again and restart to have it paid out.")));
         }
         PlacedBlocks placed = new PlacedBlocks(this, contests::tracksPlacement);
         this.regenZones = new RegenZones(getLogger());
@@ -191,7 +196,7 @@ public final class RoyalContests extends JavaPlugin {
     private String sharedFiles() {
         if (sharedFiles == null) {
             sharedFiles = UUID.nameUUIDFromBytes(String.join("\n", settings.sharedKey(), crops.file().yaml().saveToString(),
-                    events.file().yaml().saveToString(), brackets.file().yaml().saveToString())
+                    events.file().yaml().saveToString(), brackets.file().yaml().saveToString(), shop.file().yaml().saveToString())
                     .getBytes(StandardCharsets.UTF_8)).toString();
         }
         return sharedFiles;

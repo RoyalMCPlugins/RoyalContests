@@ -64,6 +64,8 @@ public final class Database {
 
     /** SQLState of a transaction MySQL gave up for another one. */
     private static final String DEADLOCK = "40001";
+    /** MariaDB's error for a row another transaction changed since this one first read. */
+    private static final int CHANGED_SINCE_READ = 1020;
     // a failed results write is tried this many times, waiting this long before each retry
     private static final long[] RECORD_RETRY_DELAYS = {0L, 1_000L, 3_000L};
 
@@ -383,7 +385,7 @@ public final class Database {
                 return transactionOnce(c, work);
             } catch (SQLException failed) {
                 // MySQL undid it in favour of another server's; it is meant to be run again
-                if (attempt == 3 || !DEADLOCK.equals(failed.getSQLState())) {
+                if (attempt == 3 || !DEADLOCK.equals(failed.getSQLState()) && failed.getErrorCode() != CHANGED_SINCE_READ) {
                     throw failed;
                 }
             }

@@ -72,6 +72,8 @@ public final class ContestService implements Listener {
     private static final long SAVE_EVERY = 30_000L;
     // shared: a contest heard of within this long of its start is announced like any other
     private static final long JUST_STARTED = 5_000L;
+    // shared, placeholder scoring: gains read this soon after a player joins don't count
+    private static final long ARRIVING = 5_000L;
 
     private record UnmetCheck(Settings.Requirement requirement, long at) {
     }
@@ -353,9 +355,9 @@ public final class ContestService implements Listener {
             }
         }
         if (now >= next.startAt() - next.event().countdownMillis()) {
-            if (shared != null) {
+            if (shared != null && shared.reachable()) {
                 beginShared(next, shared.view().schedule().revision());
-            } else {
+            } else if (shared == null) {
                 begin(next);
             }
         }
@@ -701,7 +703,7 @@ public final class ContestService implements Listener {
         Contest next = new Contest(planned.event(), planned.crops(), events.worldsFor(planned.event()),
                 rules(planned.crops(), perks.boost()), startAt, planned.slot());
         return asked(shared.store().begin(next.id(), RunningContest.write(next.save()).saveToString(), origin, startAt,
-                next.endAt(), revision).whenComplete((begun, error) -> beginning = false));
+                next.endAt(), revision)).whenComplete((begun, error) -> beginning = false);
     }
 
     // how things stand in the shared database, once a second
@@ -1004,7 +1006,9 @@ public final class ContestService implements Listener {
     }
 
     private void apply(Player player, Rules rules, Participant entry, long value) {
-        if (!entry.harvesting(now(), HARVEST_WINDOW)) {
+        // just come from another server: what they gained there was counted there, and may still be loading here
+        boolean arriving = shared != null && System.currentTimeMillis() - player.getLastLogin() < ARRIVING;
+        if (arriving || !entry.harvesting(now(), HARVEST_WINDOW)) {
             entry.skipTo(value);
             return;
         }
@@ -1045,8 +1049,14 @@ public final class ContestService implements Listener {
             return;
         }
         if (shared != null) {
-            shared.store().moved(contest.id(), player, from, to);
+            Contest of = contest;
+            asked(shared.store().moved(of.id(), player, from, to)).thenAccept(done -> move(of, player, from, to));
         }
+        // at once too, so nothing is stored under the old profile from here on
+        move(contest, player, from, to);
+    }
+
+    private static void move(Contest contest, UUID player, UUID from, UUID to) {
         for (Participant entry : contest.entriesOf(player)) {
             if (from.equals(entry.profile())) {
                 entry.moveTo(to);

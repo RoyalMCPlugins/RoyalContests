@@ -7,6 +7,7 @@ import com.mystipixel.royalcontests.storage.Database.Placing;
 import com.mystipixel.royalcontests.storage.Database.Recorded;
 import com.mystipixel.royalcontests.storage.Records.Result;
 
+import java.io.File;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -23,7 +24,7 @@ import java.util.function.ToIntFunction;
  *
  * <p>No server is in charge. Whatever changes the schedule or a contest's state first locks the one row of
  * {@code shared_schedule}, so two servers never both start, end or pay out a contest. All times are the
- * database's, since the servers' own clocks differ.
+ * database's, or a server's own clock set by it, since the servers' own clocks differ.
  */
 public final class SharedStore {
 
@@ -36,8 +37,13 @@ public final class SharedStore {
 
     /** A server not heard from for this long is taken to be gone. */
     static final long GONE_AFTER = 10_000L;
-    /** The longest the results wait for a server that is there but hasn't sent its last scores. */
+    /**
+     * The longest the results wait for a server that took part and hasn't sent its last scores, from the first try
+     * to work them out: after an outage of the database, every server gets this long to come back.
+     */
     static final long LONGEST_WAIT = 20_000L;
+    // tries to store the results before they are kept in a file instead
+    private static final int TRIES = 5;
     private static final long DAY = 86_400_000L;
 
     /** Where the schedule stands. {@code revision} changes with every change to it. */
@@ -63,13 +69,14 @@ public final class SharedStore {
     /**
      * How things stand.
      *
-     * @param offset  what to add to this server's clock to get the database's; null if the answer took too long to tell
+     * @param offset  what to add to this server's clock to get the database's, right to within {@code trip} ms
      * @param mine    the contest this server said it is in; null if it said none, or it is gone
      * @param open    the contest that is counting down or running, or null
      * @param scores  of {@code open}
      * @param outcome of {@code mine}, when it has ended
+     * @param failure why the results of {@code mine} couldn't be stored, or null
      */
-    public record View(Long offset, Schedule schedule, Row mine, Row open, List<Score> scores, List<Out> outs,
+    public record View(long offset, long trip, Exception failure, Schedule schedule, Row mine, Row open, List<Score> scores, List<Out> outs,
                        List<Announced> outcome, List<Peer> peers) {
     }
 
@@ -78,12 +85,23 @@ public final class SharedStore {
         List<Placing> placings(List<Score> scores, List<Out> outs, long finishedAt);
     }
 
+    /** Keeps results the database refuses in a file. */
+    public interface Keeper {
+        /** The file, or null if it couldn't be written. */
+        File keep(List<Placing> placings);
+    }
+
+    private final Keeper keeper;
+    // of the contest whose results couldn't be stored; only used on the database worker
+    private String failedContest;
+    private int failures;
     private final Database database;
     private final String server;
     private final String name;
 
     /** @param server unique to this start of this server; @param name what staff know it by */
-    public SharedStore(Database database, String server, String name) {
+    public SharedStore(Database database, String server, String name, Keeper keeper) {
+        this.keeper = keeper;
         this.database = database;
         this.server = server;
         this.name = name;
@@ -98,7 +116,7 @@ public final class SharedStore {
                     + "not_before BIGINT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS shared_contests (contest_id VARCHAR(96) PRIMARY KEY, "
                     + "header " + text + " NOT NULL, state INT NOT NULL, origin VARCHAR(16) NOT NULL, "
-                    + "start_at BIGINT NOT NULL, end_at BIGINT NOT NULL, outcome " + text + ")");
+                    + "start_at BIGINT NOT NULL, end_at BIGINT NOT NULL, settling_since BIGINT, outcome " + text + ")");
             // one row for each server a player scored on; profile is '' without RoyalSkyblock
             s.executeUpdate("CREATE TABLE IF NOT EXISTS shared_scores (contest_id VARCHAR(96) NOT NULL, "
                     + "server VARCHAR(36) NOT NULL, uuid VARCHAR(36) NOT NULL, crop VARCHAR(64) NOT NULL, "
@@ -120,7 +138,7 @@ public final class SharedStore {
 
     private long now(Connection c) throws SQLException {
         try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(database.isMysql()
-                ? "SELECT CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS SIGNED)"
+                ? "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(3)) DIV 1000"
                 : "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)")) {
             rs.next();
             return rs.getLong(1);
@@ -146,22 +164,19 @@ public final class SharedStore {
             long asked = System.currentTimeMillis();
             long now = now(c);
             long answered = System.currentTimeMillis();
-            Long offset = answered - asked > 250 ? null : Long.valueOf(now - (asked + answered) / 2);
             Database.transaction(c, () -> {
                 store(c, update);
                 heartbeat(c, update, files, now);
                 return null;
             });
+            Exception failure = null;
             Row mine = update.contest() == null ? null : row(c, "contest_id = ?", update.contest());
             if (mine != null && mine.state() == OPEN && update.closed() && now >= mine.endAt()) {
-                Database.transaction(c, () -> {
-                    finish(c, update.contest(), finisher, bracketRank, dropUnseen, now);
-                    return null;
-                });
+                failure = tryToFinish(c, update.contest(), finisher, bracketRank, dropUnseen, now);
                 mine = row(c, "contest_id = ?", update.contest());
             }
             Row open = mine != null && mine.state() == OPEN ? mine : row(c, "state = " + OPEN, null);
-            return new View(offset, schedule(c), mine, open, open == null ? List.of() : scores(c, open.id()),
+            return new View(now - (asked + answered) / 2, answered - asked, failure, schedule(c), mine, open, open == null ? List.of() : scores(c, open.id()),
                     open == null ? List.of() : outs(c, open.id()),
                     mine != null && mine.state() == ENDED ? outcome(c, mine.id()) : List.of(), peers(c, now));
         });
@@ -224,6 +239,93 @@ public final class SharedStore {
         }
     }
 
+    // a failure here must not keep the servers from hearing of each other, nor hold up the contests to come
+    private Exception tryToFinish(Connection c, String contest, Finisher finisher, ToIntFunction<String> bracketRank,
+                                  boolean dropUnseen, long now) {
+        try {
+            Database.transaction(c, () -> {
+                finish(c, contest, finisher, bracketRank, dropUnseen, now);
+                return null;
+            });
+            return null;
+        } catch (SQLException | RuntimeException failed) {
+            failures = contest.equals(failedContest) ? failures + 1 : 1;
+            failedContest = contest;
+            if (failures < TRIES) {
+                return failed;
+            }
+            File[] kept = {null};
+            try {
+                Database.transaction(c, () -> {
+                    discard(kept);
+                    keep(c, contest, finisher, now, kept);
+                    return null;
+                });
+            } catch (SQLException | RuntimeException again) {
+                discard(kept);   // still open, so another try stores them
+                failed.addSuppressed(again);
+            }
+            return failed;
+        }
+    }
+
+    private static void discard(File[] kept) {
+        if (kept[0] != null && kept[0].delete()) {
+            kept[0] = null;
+        }
+    }
+
+    private void keep(Connection c, String contest, Finisher finisher, long now, File[] kept) throws SQLException {
+        lock(c);
+        Row row = row(c, "contest_id = ?", contest);
+        if (row == null || row.state() != OPEN) {
+            return;
+        }
+        List<Placing> placings = finisher.placings(scores(c, contest), outs(c, contest), now);
+        kept[0] = keeper.keep(placings);
+        if (kept[0] == null && !placings.isEmpty()) {
+            return;
+        }
+        close(c, contest, ENDED, write(placings.stream()
+                .map(placing -> new Announced(placing.result(), null, new Recorded(false, -1))).toList()), now);
+    }
+
+    private static long settlingSince(Connection c, String contest, long now) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE shared_contests SET settling_since = ? WHERE contest_id = ? AND settling_since IS NULL")) {
+            ps.setLong(1, now);
+            ps.setString(2, contest);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT settling_since FROM shared_contests WHERE contest_id = ?")) {
+            ps.setString(1, contest);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    /** For a server that runs alone: warn-worthy contests left open from when it shared them. Empty without any. */
+    public static CompletableFuture<List<String>> leftOpen(Database database) {
+        return database.quietly(c -> {
+            List<String> out = new ArrayList<>();
+            try (ResultSet tables = c.getMetaData().getTables(c.getCatalog(), null, "shared_contests", null)) {
+                if (!tables.next()) {
+                    return out;
+                }
+            }
+            try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(
+                    "SELECT contest_id FROM shared_contests WHERE state = " + OPEN + " AND NOT EXISTS "
+                            + "(SELECT 1 FROM shared_servers)")) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+            return out;
+        });
+    }
+
     private void finish(Connection c, String contest, Finisher finisher, ToIntFunction<String> bracketRank,
                         boolean dropUnseen, long now) throws SQLException {
         lock(c);
@@ -231,8 +333,10 @@ public final class SharedStore {
         if (row == null || row.state() != OPEN) {
             return;   // another server was first
         }
-        if (now < row.endAt() + LONGEST_WAIT && count(c, "SELECT COUNT(*) FROM shared_servers WHERE seen_at > ? "
-                + "AND (closed_contest IS NULL OR closed_contest <> ?)", now - GONE_AFTER, contest) > 0) {
+        // a server that stopped properly has no row; one not heard from since may still hold scores
+        if (now < settlingSince(c, contest, now) + LONGEST_WAIT && count(c, "SELECT COUNT(*) FROM shared_servers WHERE "
+                + "seen_at >= (SELECT start_at FROM shared_contests WHERE contest_id = ?) "
+                + "AND (closed_contest IS NULL OR closed_contest <> ?)", contest, contest) > 0) {
             return;   // a server's last scores are still to come
         }
         if (dropUnseen && count(c, "SELECT COUNT(*) FROM shared_servers WHERE seen_at > ? "

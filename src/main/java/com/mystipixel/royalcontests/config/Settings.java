@@ -70,7 +70,8 @@ public final class Settings extends YamlFile {
     /** The settings servers that share contests must have in common. */
     public String sharedKey() {
         return scheduleKey() + " " + selection() + " " + scoring() + " " + lockIn() + " " + minimumScore() + " "
-                + defaultDuration() + " " + defaultCountdown();
+                + defaultDuration() + " " + defaultCountdown() + " " + scoringPlaceholder() + " " + maxPlaceholderGain() + " "
+                + maxBreaksPerSecond() + " " + countRegenZones() + " " + requirements();
     }
 
     /** Contests start every this long, on the clock (interval mode). */

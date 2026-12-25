@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.logging.Level;
 import java.util.stream.Collectors;
 
 /**
@@ -23,6 +24,8 @@ public final class SharedContests {
 
     // after the database failed to answer; asking holds up everything else that waits for it
     private static final long PAUSE = 5_000L;
+    private static final long FAILURE_AGAIN = 60_000L;
+    private static final long GOOD_TRIP = 250L;
     // other files on another server are normal while staff reload one after the other
     private static final long FILES_MAY_DIFFER = 120_000L;
 
@@ -34,20 +37,25 @@ public final class SharedContests {
     private Consumer<SharedStore.View> listener;
     private SharedStore.View view;
     private long offset;
+    private long bestTrip = Long.MAX_VALUE;
     private boolean asking;
     private boolean askAgain;
     private boolean down;
     private long pausedUntil;
+    private long failureLogged;
     private Map<String, String> differing = Map.of();
     private long differingSince;
     private Map<String, String> warnedOf = Map.of();
 
-    /** @param files names the content of the files all servers must have in common */
-    public SharedContests(Plugin plugin, Database database, Supplier<String> files) throws SQLException {
+    /**
+     * @param keeper keeps results the database refuses
+     * @param files  names the content of the files all servers must have in common
+     */
+    public SharedContests(Plugin plugin, Database database, SharedStore.Keeper keeper, Supplier<String> files) throws SQLException {
         this.plugin = plugin;
         this.files = files;
         String address = Bukkit.getIp().isEmpty() ? "port " : Bukkit.getIp() + ":";
-        this.store = new SharedStore(database, server, address + Bukkit.getPort());
+        this.store = new SharedStore(database, server, address + Bukkit.getPort(), keeper);
         store.open();
     }
 
@@ -67,6 +75,11 @@ public final class SharedContests {
     /** How things stood a moment ago; null before the database first answered. */
     SharedStore.View view() {
         return view;
+    }
+
+    /** Whether the database answered last time. */
+    boolean reachable() {
+        return view != null && !down;
     }
 
     void listen(Consumer<SharedStore.View> listener) {
@@ -99,8 +112,14 @@ public final class SharedContests {
             if (contest != null) {
                 contest.stored(update.scores());
             }
-            if (now.offset() != null) {
+            // a slow answer says little about the time, but on a slow line it is all there is
+            if (now.trip() <= Math.max(GOOD_TRIP, bestTrip)) {
                 offset = now.offset();
+                bestTrip = Math.min(bestTrip, now.trip());
+            }
+            if (now.failure() != null && System.currentTimeMillis() - failureLogged > FAILURE_AGAIN) {
+                failureLogged = System.currentTimeMillis();
+                plugin.getLogger().log(Level.SEVERE, "The results of the shared contest couldn't be stored", now.failure());
             }
             view = now;
             compareFiles(now.peers());

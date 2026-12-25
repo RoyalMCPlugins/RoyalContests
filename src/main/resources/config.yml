@@ -44,7 +44,8 @@ contest:
   minimum-score: 100
   # A restart mid-contest: "end" pays it out as it stands, "cancel" drops it.
   # After a crash the contest carries on with the scores saved up to 30 seconds before,
-  # or, if its time is over by then, this setting decides.
+  # or, if its time is over by then, this setting decides. A contest shared by several
+  # servers (network.shared-contests) goes on without this one.
   on-shutdown: end
   # Block bone meal in contest worlds while a contest runs.
   disable-bone-meal: false

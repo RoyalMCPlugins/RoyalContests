@@ -218,7 +218,11 @@ public final class Contest {
                 continue;
             }
             Participant participant = join(entry.player(), entry.name(), entry.crop(), entry.profile(), entry.joinedAt());
-            participant.moveTo(entry.profile());
+            if (!Objects.equals(participant.profile(), entry.profile())) {
+                // what they scored here was on a profile that doesn't count
+                entries.get(entry.crop()).remove(entry.player());
+                participant = join(entry.player(), entry.name(), entry.crop(), entry.profile(), entry.joinedAt());
+            }
             participant.total(entry.score());
             counted.add(participant);
             if (rules.lockIn()) {

@@ -53,7 +53,8 @@ marked `natural-only`), the player isn't in creative, and it isn't inside a Roya
 column that falls, without the blocks a player placed. Placed blocks are tracked per chunk and follow pistons.
 
 **Scoring modes.** `blocks`: points per block. `drops`: crop items the block drops, so Fortune
-counts. Drops that a plugin puts straight into the inventory or a sack (auto-pickup, telekinesis) count too. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
+counts. Drops that a plugin puts straight into the inventory or a sack (auto-pickup, telekinesis) count too; so do those of a plugin that switches a
+block's drops off, since the two look the same. `placeholder`: how much a collection placeholder (AuroraCollections, EcoCollections…) grows
 while the contest runs. A gain counts only within about two seconds of a break that counts itself, so
 farming elsewhere adds nothing. A reading adds only what it rose above the highest one so far, and a
 RoyalSkyblock profile switch starts a new baseline, so switching to a richer profile adds nothing and
@@ -132,7 +133,7 @@ of rewards:
 
 1. Set `storage.type: mysql` on every server, all with the same database.
 2. Give them the same `crops.yml`, `events.yml`, `brackets.yml` and `shop.yml`, and the same `schedule`,
-   `contest` and `scoring` settings in `config.yml`. Only `contest.worlds` can differ. If you use RoyalMayors
+   `contest`, `scoring` and `requirements` settings in `config.yml`. Only `contest.worlds` can differ. If you use RoyalMayors
    or RoyalSkyblock, all of them need it, sharing its data too.
 3. Set `network.shared-contests: true` on each and restart it.
 
@@ -142,14 +143,16 @@ switch servers. `/royalcontests` works on the shared contest from any server.
 
 - A server that stops leaves its scores behind and the contest goes on elsewhere. If all of them are off when it
   ends, the first one back pays it out (or drops it with `contest.on-shutdown: cancel`).
-- When time is up, the results wait for every server to send its last scores: usually a second or two, and at
-  most twenty when one doesn't answer. If the database is away, scores are kept and sent once it is back; a
-  server cut off for longer than those twenty seconds after the end loses what it could not send.
+- When time is up, the results wait for every server to send its last scores: usually a second or two, and
+  twenty when one crashed or lost its connection. If the database is away, scores are kept and sent once it is
+  back, and the twenty seconds only start then. A server that still doesn't answer loses what it could not send.
+- With placeholder scoring, gains in the first five seconds after joining a server don't count.
 - A reward is claimed once, on whichever server the player is, so its commands have to work on all of them.
 - The console says when another server has different files.
 
-A contest that was running on a single server when you switch this on is paid out at the restart. Turning it off
-again gives each server its own contests; results, medals and rewards stay.
+A contest that was running on a single server when you switch this on is ended at the restart, as
+`contest.on-shutdown` says. Turning it off again gives each server its own contests; results, medals and rewards
+stay. Run `/royalcontests stop` first: a contest still open then waits, unpaid, until you switch it on again.
 
 ## Commands and permissions
 
