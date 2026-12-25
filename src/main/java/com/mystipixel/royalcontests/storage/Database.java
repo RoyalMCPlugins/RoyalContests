@@ -240,11 +240,31 @@ public final class Database {
         }
     }
 
-    private interface Query<T> {
+    interface Query<T> {
         T run(Connection connection) throws SQLException;
     }
 
-    private <T> CompletableFuture<T> submit(String what, Query<T> query) {
+    /** Whether other servers can use the same data. */
+    public boolean isMysql() {
+        return mysql;
+    }
+
+    Connection connection() throws SQLException {
+        return pool.getConnection();
+    }
+
+    /** Like {@link #submit}, for what is asked again and again: whoever asks says what went wrong. */
+    <T> CompletableFuture<T> quietly(Query<T> query) {
+        return CompletableFuture.supplyAsync(() -> {
+            try (Connection connection = pool.getConnection()) {
+                return query.run(connection);
+            } catch (SQLException failed) {
+                throw new IllegalStateException(failed.getMessage(), failed);
+            }
+        }, worker);
+    }
+
+    <T> CompletableFuture<T> submit(String what, Query<T> query) {
         return CompletableFuture.supplyAsync(() -> {
             try (Connection connection = pool.getConnection()) {
                 return query.run(connection);
@@ -352,12 +372,12 @@ public final class Database {
         });
     }
 
-    private interface Work<T> {
+    interface Work<T> {
         T run() throws SQLException;
     }
 
     /** All of it or nothing. {@link Undone} takes it all back without being an error. */
-    private static <T> T transaction(Connection c, Work<T> work) throws SQLException {
+    static <T> T transaction(Connection c, Work<T> work) throws SQLException {
         for (int attempt = 1; ; attempt++) {
             try {
                 return transactionOnce(c, work);
@@ -398,7 +418,7 @@ public final class Database {
         return CompletableFuture.runAsync(task, worker);
     }
 
-    private Recorded record(Connection c, Result result, PendingReward reward, ToIntFunction<String> bracketRank)
+    Recorded record(Connection c, Result result, PendingReward reward, ToIntFunction<String> bracketRank)
             throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO contest_results (contest_id, event, "
                 + "crop, uuid, player_name, score, position, participants, bracket, finished_at) "

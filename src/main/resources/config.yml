@@ -139,3 +139,11 @@ storage:
     # Seconds to wait for a row another server holds.
     lock-wait-seconds: 10
     properties: "useSSL=false&allowPublicKeyRetrieval=true"
+
+network:
+  # true: every server that uses the same MySQL database and has this on runs one contest
+  # together, with one leaderboard and one set of rewards. Needs storage.type mysql. Give
+  # all of them the same crops.yml, events.yml, brackets.yml and schedule, and install the
+  # plugins your rewards need on each. Restart the server after changing it.
+  # false: each server runs its own contests.
+  shared-contests: false

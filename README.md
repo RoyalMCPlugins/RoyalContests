@@ -21,7 +21,7 @@ CI builds every push (`.github/workflows/build.yml`).
 
 | File | What it holds |
 |---|---|
-| `config.yml` | schedule, contest rules, scoring mode, requirements, display, sounds, storage |
+| `config.yml` | schedule, contest rules, scoring mode, requirements, display, sounds, storage, network |
 | `crops.yml` | what counts as each crop: blocks, drops, collection id, points, ripeness and placement rules |
 | `events.yml` | the kinds of contest: crops (or N random of them), duration, countdown, worlds, rotation |
 | `brackets.yml` | reward brackets, best first: top-percent / top-positions, commands, messages |
@@ -125,6 +125,32 @@ not reported. Without EconGuard nothing changes.
 **Crashes.** The running contest is saved to `running-contest.yml` every 30 seconds. After a crash it
 carries on with those scores, or is paid out (or dropped, per `contest.on-shutdown`) if its time is over.
 
+## One contest on several servers
+
+Off by default. To let the servers of a network compete in the same contest, with one leaderboard and one set
+of rewards:
+
+1. Set `storage.type: mysql` on every server, all with the same database.
+2. Give them the same `crops.yml`, `events.yml`, `brackets.yml` and `shop.yml`, and the same `schedule`,
+   `contest` and `scoring` settings in `config.yml`. Only `contest.worlds` can differ. If you use RoyalMayors
+   or RoyalSkyblock, all of them need it, sharing its data too.
+3. Set `network.shared-contests: true` on each and restart it.
+
+Whichever server is first starts and ends each contest; no server is special, and any of them can be off. The
+servers hear of each other's scores within a second or two. Players keep their entry, crop and score when they
+switch servers. `/royalcontests` works on the shared contest from any server.
+
+- A server that stops leaves its scores behind and the contest goes on elsewhere. If all of them are off when it
+  ends, the first one back pays it out (or drops it with `contest.on-shutdown: cancel`).
+- When time is up, the results wait for every server to send its last scores: usually a second or two, and at
+  most twenty when one doesn't answer. If the database is away, scores are kept and sent once it is back; a
+  server cut off for longer than those twenty seconds after the end loses what it could not send.
+- A reward is claimed once, on whichever server the player is, so its commands have to work on all of them.
+- The console says when another server has different files.
+
+A contest that was running on a single server when you switch this on is paid out at the restart. Turning it off
+again gives each server its own contests; results, medals and rewards stay.
+
 ## Commands and permissions
 
 | Command | Permission | |
@@ -160,6 +186,10 @@ In `com.mystipixel.royalcontests.api`; use everything on the main thread.
 - `ContestEndEvent`: a contest ended, with every player's score, place and bracket.
 - `RoyalContestsApi`: `isRunning()`, `runningCrops()`, `score(uuid)`, `medals(uuid, "gold")`, and
   `takeMedals` / `giveMedals(uuid, gold, silver, bronze)`, whose future says whether it was done.
+
+With `network.shared-contests` the start and end events fire on every server, with the same contest id and results.
+If your plugin pays for a result, do it only for players online on its server, or once per contest id
+(`RoyalContestsApi.isShared()` tells).
 
 ## Coming from JacobsContest
 

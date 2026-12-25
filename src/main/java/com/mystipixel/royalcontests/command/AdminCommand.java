@@ -26,6 +26,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -78,8 +80,10 @@ public final class AdminCommand implements TabExecutor {
         String verb = args.length == 0 ? "help" : args[0].toLowerCase(Locale.ROOT);
         switch (verb) {
             case "start" -> start(sender, args);
-            case "stop" -> lang.send(sender, contests.stop() ? "admin-stopped" : "admin-nothing-running");
-            case "cancel" -> lang.send(sender, contests.cancel() ? "admin-cancelled" : "admin-nothing-running");
+            case "stop" -> answer(sender, contests.stop(), done ->
+                    lang.send(sender, done ? "admin-stopped" : "admin-nothing-running"));
+            case "cancel" -> answer(sender, contests.cancel(), done ->
+                    lang.send(sender, done ? "admin-cancelled" : "admin-nothing-running"));
             case "status" -> status(sender);
             case "calendar" -> calendar(sender);
             case "rewards" -> rewards(sender, args);
@@ -103,6 +107,17 @@ public final class AdminCommand implements TabExecutor {
         return true;
     }
 
+    // at once, or when the database that several servers share has answered
+    private <T> void answer(CommandSender sender, CompletableFuture<T> result, Consumer<T> then) {
+        result.whenComplete((value, error) -> {
+            if (error != null) {
+                lang.send(sender, "admin-rewards-error");
+            } else {
+                then.accept(value);
+            }
+        });
+    }
+
     private void start(CommandSender sender, String[] args) {
         ContestEvent event = null;
         boolean now = false;
@@ -117,23 +132,25 @@ public final class AdminCommand implements TabExecutor {
                 }
             }
         }
-        if (!contests.startNow(event, now)) {
-            lang.send(sender, "admin-already-running");
-            return;
-        }
-        lang.send(sender, "admin-started", "%event%", contests.contest().event().displayName());
+        answer(sender, contests.startNow(event, now), started -> {
+            if (started == null) {
+                lang.send(sender, "admin-already-running");
+            } else {
+                lang.send(sender, "admin-started", "%event%", started.displayName());
+            }
+        });
     }
 
     private void status(CommandSender sender) {
         Contest contest = contests.contest();
         if (contest == null) {
-            ContestService.Planned next = contests.next(System.currentTimeMillis());
+            ContestService.Planned next = contests.next(contests.now());
             if (next == null) {
                 lang.send(sender, "admin-status-manual");
             } else {
                 lang.send(sender, "admin-status-idle", "%event%", next.event().displayName(),
                         "%crops%", contests.cropNames(next.crops()),
-                        "%time%", Durations.format(next.startAt() - System.currentTimeMillis()));
+                        "%time%", Durations.format(next.startAt() - contests.now()));
             }
             return;
         }
@@ -158,13 +175,14 @@ public final class AdminCommand implements TabExecutor {
     }
 
     private void skip(CommandSender sender) {
-        ContestService.Planned skipped = contests.skipNext();
-        if (skipped == null) {
-            lang.send(sender, "admin-skip-none");
-            return;
-        }
-        lang.send(sender, "admin-skipped", "%event%", skipped.event().displayName(),
-                "%time%", Durations.format(skipped.startAt() - System.currentTimeMillis()));
+        answer(sender, contests.skipNext(), skipped -> {
+            if (skipped == null) {
+                lang.send(sender, "admin-skip-none");
+            } else {
+                lang.send(sender, "admin-skipped", "%event%", skipped.event().displayName(),
+                        "%time%", Durations.format(skipped.startAt() - contests.now()));
+            }
+        });
     }
 
     // someone in the contest, who may have left the server, or anyone online
@@ -178,7 +196,7 @@ public final class AdminCommand implements TabExecutor {
             }
         }
         Player online = Bukkit.getPlayerExact(name);
-        return online == null ? null : online.getUniqueId();
+        return online != null ? online.getUniqueId() : contest == null ? null : contest.disqualified(name);
     }
 
     private void disqualify(CommandSender sender, String[] args) {
@@ -187,13 +205,13 @@ public final class AdminCommand implements TabExecutor {
             return;
         }
         UUID player = find(args[1]);
-        Boolean out = player == null ? null : contests.toggleDisqualified(player);
         if (contests.contest() == null) {
             lang.send(sender, "admin-nothing-running");
-        } else if (out == null) {
+        } else if (player == null) {
             lang.send(sender, "admin-unknown-player", "%player%", args[1]);
         } else {
-            lang.send(sender, out ? "admin-disqualified" : "admin-requalified", "%player%", args[1]);
+            answer(sender, contests.toggleDisqualified(player, args[1]), out ->
+                    lang.send(sender, out ? "admin-disqualified" : "admin-requalified", "%player%", args[1]));
         }
     }
 
@@ -351,7 +369,7 @@ public final class AdminCommand implements TabExecutor {
             lang.send(sender, "admin-status-manual");
             return;
         }
-        long now = System.currentTimeMillis();
+        long now = contests.now();
         for (ContestService.Planned planned : upcoming) {
             lang.sendPlain(sender, "calendar-line", "%event%", planned.event().displayName(),
                     "%crops%", contests.cropNames(planned.crops()), "%in%", Durations.format(planned.startAt() - now));
