@@ -67,7 +67,7 @@ public final class ProfileThings implements ProfileRows {
         String player = key.player().toString();
         UUID profile = profile(key);
         boolean any = anyRows(c, player, profile, key.scope());
-        if (any && profile == null && database.followsOldData()) {
+        if (any && profile == null && skyblockRuns.getAsBoolean()) {
             lookAgain(c, player);
         }
         return any;

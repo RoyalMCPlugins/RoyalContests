@@ -67,10 +67,10 @@ public final class MedalService {
 
     /** Take a price. When the player has left or changed profile by the time it is taken, it goes back. */
     public CompletableFuture<Boolean> take(UUID player, Medals price) {
-        UUID profile = profiles.active(player);
         if (cannotChange(player)) {
             return CompletableFuture.completedFuture(false);
         }
+        UUID profile = profiles.active(player);   // after that check: null would mean no profile
         Take take = new Take(player, profile, price);
         open.add(take);
         database.changeMedals(player, profile, price.negated()).whenComplete((changed, error) ->
@@ -88,10 +88,10 @@ public final class MedalService {
     }
 
     public CompletableFuture<Boolean> give(UUID player, Medals prize) {
-        UUID profile = profiles.active(player);
         if (cannotChange(player)) {
             return CompletableFuture.completedFuture(false);
         }
+        UUID profile = profiles.active(player);   // after that check: null would mean no profile
         CompletableFuture<Boolean> done = new CompletableFuture<>();
         database.changeMedals(player, profile, prize).whenComplete((changed, error) -> onMain(() -> {
             cache.invalidate(player);

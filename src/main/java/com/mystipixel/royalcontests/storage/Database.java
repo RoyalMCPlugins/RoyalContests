@@ -289,10 +289,6 @@ public final class Database {
         followOldData = true;
     }
 
-    boolean followsOldData() {
-        return followOldData;
-    }
-
     Connection connection() throws SQLException {
         return pool.getConnection();
     }
