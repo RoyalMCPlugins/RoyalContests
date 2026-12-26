@@ -62,7 +62,7 @@ class SharedStoreTest {
 
     private List<Database.Placing> placings(List<Score> scores, List<SharedScores.Out> outs, long finishedAt) {
         return SharedScores.merge(scores, outs, true).stream().map(e -> new Database.Placing(
-                new Result(ID, "summer", e.crop(), e.player(), e.name(), e.score(), 1, 1, "gold", finishedAt),
+                new Result(ID, "summer", e.crop(), e.player(), e.name(), e.score(), 1, 1, "gold", finishedAt, e.profile()),
                 new PendingReward(-1, e.player(), e.name(), "Summer", e.crop(), e.score(), e.score(), "gold", "Gold", 1, 1,
                         List.of("say hi"), finishedAt, e.profile()))).toList();
     }
@@ -121,7 +121,7 @@ class SharedStoreTest {
         assertEquals(1, firstDatabase.pending(player).join().size(), "one reward");
         assertEquals(told.outcome().get(0).recorded().rewardId(), firstDatabase.pending(player).join().get(0).id());
         assertTrue(told.outcome().get(0).recorded().newBest());
-        assertEquals(1, firstDatabase.history(player, 10).join().size());
+        assertEquals(1, firstDatabase.history(player, null, 10).join().size());
         assertTrue(told.schedule().lastSlot() > 0, "the slot is used up");
     }
 

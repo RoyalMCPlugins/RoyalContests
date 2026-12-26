@@ -30,6 +30,10 @@
             <id>royal-common</id>
             <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
         </repository>
+        <repository>
+            <id>royal-common-dev</id>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev</url>
+        </repository>
     </repositories>
 
     <dependencies>
@@ -49,7 +53,14 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.1</version>
+            <version>2026.52.0-dev.10</version>
+        </dependency>
+        <dependency>
+            <groupId>com.github.joogiebear</groupId>
+            <artifactId>royal-common</artifactId>
+            <version>2026.52.0-dev.10</version>
+            <classifier>tests</classifier>
+            <scope>test</scope>
         </dependency>
         <!-- Provided, not shaded: Paper downloads it at runtime from plugin.yml's `libraries:`. -->
         <dependency>

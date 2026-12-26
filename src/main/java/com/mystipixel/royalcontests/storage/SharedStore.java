@@ -60,7 +60,7 @@ public final class SharedStore {
     }
 
     /** One placing of a contest that has ended, as every server announces it. */
-    public record Announced(Result result, UUID profile, Recorded recorded) {
+    public record Announced(Result result, Recorded recorded) {
     }
 
     /** Another server that shares these contests. */
@@ -318,7 +318,7 @@ public final class SharedStore {
         List<Announced> outcome = new ArrayList<>(placings.size());
         for (Placing placing : placings) {
             Recorded recorded = database.record(c, placing.result(), placing.reward(), bracketRank);
-            outcome.add(new Announced(placing.result(), placing.reward() == null ? null : placing.reward().profile(), recorded));
+            outcome.add(new Announced(placing.result(), recorded));
         }
         close(c, contest, ENDED, write(outcome), now);
     }
@@ -563,7 +563,7 @@ public final class SharedStore {
             out.append(String.join("\t", r.contestId(), r.event(), r.crop(), r.player().toString(),
                     r.playerName().replaceAll("[\t\n]", " "), String.valueOf(r.score()), String.valueOf(r.position()),
                     String.valueOf(r.total()), r.bracket() == null ? "" : r.bracket(), String.valueOf(r.finishedAt()),
-                    key(a.profile()), String.valueOf(a.recorded().newBest()), String.valueOf(a.recorded().rewardId()))).append('\n');
+                    key(a.result().profile()), String.valueOf(a.recorded().newBest()), String.valueOf(a.recorded().rewardId()))).append('\n');
         }
         return out.toString();
     }
@@ -573,8 +573,8 @@ public final class SharedStore {
         for (String line : raw == null ? List.<String>of() : raw.lines().toList()) {
             String[] v = line.split("\t", -1);
             out.add(new Announced(new Result(v[0], v[1], v[2], UUID.fromString(v[3]), v[4], Long.parseLong(v[5]),
-                    Integer.parseInt(v[6]), Integer.parseInt(v[7]), v[8].isEmpty() ? null : v[8], Long.parseLong(v[9])),
-                    uuid(v[10]), new Recorded(Boolean.parseBoolean(v[11]), Integer.parseInt(v[12]))));
+                    Integer.parseInt(v[6]), Integer.parseInt(v[7]), v[8].isEmpty() ? null : v[8], Long.parseLong(v[9]),
+                    uuid(v[10])), new Recorded(Boolean.parseBoolean(v[11]), Integer.parseInt(v[12]))));
         }
         return out;
     }

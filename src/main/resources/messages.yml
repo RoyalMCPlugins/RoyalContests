@@ -69,6 +69,12 @@ results-not-saved: "&cYour contest result couldn't be saved yet. It's kept safe 
 results-not-saved-lost: "&cYour contest result couldn't be saved. Please tell staff; the console has the details."
 # %bracket% %event%  (some of the reward's commands failed; staff can see which in the log)
 reward-partly-failed: "&ePart of that reward couldn't be given. Please tell staff."
+# With RoyalSkyblock: the player's profile isn't ready yet, or RoyalSkyblock isn't running
+profile-loading: "&eYour profile is still loading. Please try again in a moment."
+profile-closed: "&cContests can't tell which profile you're on, so scores, rewards and medals are closed. Please tell staff."
+# Scores, rewards and medals from before RoyalSkyblock was added
+old-things-wait: "&eYou still have contest rewards, medals or scores from before profiles. You get them once you have a profile of your own that isn't Ironman."
+old-things-moved: "&eYour contest rewards, medals and scores from before profiles are on your oldest profile."
 # %slots%
 reward-no-room: "&cYou need &e%slots% &cempty inventory slots to claim that."
 # %count%
@@ -101,7 +107,7 @@ leaderboard-empty: "&7No scores yet."
 leaderboard-nobody: "-"
 
 # Admin
-admin-help: "&e/royalcontests &fstart [event] [now] &7· &fstop &7· &fcancel &7· &fstatus &7· &fcalendar &7· &fskip &7· &freload &7· &fdisqualify <player> &7· &fscore <player> set|add <points> [crop] &7· &fmedals <player> [give|take <medal> <amount>] &7· &frewards list <player>|stuck|restore <id>|paid <id>|reissue <id>"
+admin-help: "&e/royalcontests &fstart [event] [now] &7· &fstop &7· &fcancel &7· &fstatus &7· &fcalendar &7· &fskip &7· &freload &7· &fdisqualify <player> &7· &fscore <player> set|add <points> [crop] &7· &fmedals <player> [give|take <medal> <amount>] &7· &frewards list <player>|stuck|restore <id>|paid <id>|reissue <id> &7· &fold-data [player] &7· &fskyblock-removed &7· &fhand-back <player> [profile]"
 # Rewards a crash cut off mid-claim. %id% %player% %bracket% %event%
 admin-rewards-stuck-line: "&7#%id% &f%player% &8| &f%bracket% &8| %event%"
 admin-rewards-none-stuck: "&aNo rewards are stuck mid-claim."
@@ -156,3 +162,22 @@ admin-status: "&f%event% &7(%state%) &8| &6%crops% &8| &f%time% left &8| &f%part
 admin-status-line: "  &6%crop% &e#%position% &f%player% &7- &6%score% &8| %bracket%"
 # %event% %crops% %in%
 calendar-line: "&f%event% &7in &6%in% &8| &6%crops%"
+
+# /royalcontests old-data, skyblock-removed and hand-back: only once RoyalSkyblock was added to the server, or removed
+admin-old-data-none: "&7Nobody has contest rewards, medals or scores from before RoyalSkyblock."
+# %players%
+admin-old-data-list: "&eWith contest rewards, medals or scores from before RoyalSkyblock: &f%players%&e. Move them with /royalcontests old-data <player>."
+admin-skyblock-removed-explain: "&eOnly if RoyalSkyblock was removed for good: with /royalcontests skyblock-removed confirm and a restart, players compete without profiles, in every Royal plugin. What was on profiles stays stored; give it back with /royalcontests hand-back."
+admin-skyblock-removed-confirmed: "&aNoted. Restart the server to run contests without profiles."
+admin-skyblock-still-here: "&cRoyalSkyblock is still on this server."
+admin-hand-back-usage: "&cUsage: /royalcontests hand-back <player> [profile]"
+# %player% %profiles%
+admin-hand-back-list: "&e%player% has contest rewards, medals or scores on these profiles: &f%profiles%"
+# %player%
+admin-never-here: "&cNo player called '%player%' has been here."
+admin-move-done: "&aMoved the contest rewards, medals and scores of %player%."
+admin-move-nothing: "&7%player% has nothing there to move."
+admin-move-no-profile: "&c%player% owns no profile that can get them. They never go onto an Ironman profile."
+admin-move-busy: "&cSomething of %player% is being saved. Try again in a moment."
+admin-move-elsewhere: "&c%player% is on another server right now."
+admin-move-not-now: "&cNot possible now: old-data needs RoyalSkyblock to run, and hand-back needs it to be removed for good."

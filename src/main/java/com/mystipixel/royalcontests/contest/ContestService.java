@@ -231,16 +231,23 @@ public final class ContestService implements Listener {
         contest = cutOff;
         state = State.RUNNING;
         String name = com.mystipixel.royalcontests.config.Text.strip(cutOff.event().displayName());
-        if (cutOff.endAt() > now) {
+        // entries made without profiles can't be continued on one, nor the other way round
+        boolean otherKind = saved.entries().stream().anyMatch(entry -> otherKind(entry.profile()));
+        if (cutOff.endAt() > now && !otherKind) {
             lastSave = now;
             plugin.getLogger().info("Resumed " + name + ", cut off when the server stopped, with "
                     + cutOff.participantCount() + " entries.");
             return;
         }
         boolean payOut = settings.endOnShutdown();
-        plugin.getLogger().info(name + " was cut off when the server stopped and its time is over; "
+        plugin.getLogger().info(name + " was cut off when the server stopped and " + (otherKind ? "RoyalSkyblock was added"
+                + " or removed since, so nobody could go on with their entry; " : "its time is over; ")
                 + (payOut ? "paying it out." : "dropping it (contest.on-shutdown: cancel)."));
         finish(payOut, false);
+    }
+
+    private boolean otherKind(UUID enteredOn) {
+        return (enteredOn != null) != profiles.used();
     }
 
     private long longestCountdown() {
@@ -766,6 +773,11 @@ public final class ContestService implements Listener {
         state = State.RUNNING;
         plugin.getLogger().info("Joined " + com.mystipixel.royalcontests.config.Text.strip(joined.event().displayName())
                 + ", under way on the servers this one shares contests with, with " + joined.participantCount() + " entries.");
+        if (view.scores().stream().anyMatch(score -> otherKind(score.profile()))) {
+            plugin.getLogger().info("RoyalSkyblock was added or removed since it began, so nobody could go on with their entry;"
+                    + " ending it.");
+            asked(shared.store().stop(joined.id()));
+        }
     }
 
     // time is up: nothing more counts here, and the results come once every server has sent its scores
@@ -791,7 +803,7 @@ public final class ContestService implements Listener {
         Contest ended = contest;
         clear();
         Results results = Results.of(ended);
-        List<RewardService.Placing> placings = outcome.stream().map(a -> results.placing(a.result(), a.profile())).toList();
+        List<RewardService.Placing> placings = outcome.stream().map(a -> results.placing(a.result())).toList();
         Set<String> entered = new HashSet<>();
         placings.forEach(placing -> entered.add(placing.result().crop()));
         announceResults(ended, placings, entered);
@@ -897,7 +909,7 @@ public final class ContestService implements Listener {
     private static void tellEnded(Contest ended, List<RewardService.Placing> placings) {
         new ContestEndEvent(ended.id(), ended.event().id(), placings.stream().map(RewardService.Placing::result)
                 .map(r -> new ContestEndEvent.Placement(r.player(), r.playerName(), r.crop(), r.score(), r.position(),
-                        r.total(), r.bracket())).toList()).callEvent();
+                        r.total(), r.bracket(), r.profile())).toList()).callEvent();
     }
 
     private void playEnd(Contest ended) {
@@ -937,10 +949,12 @@ public final class ContestService implements Listener {
         UUID id = player.getUniqueId();
         long now = now();
         Rules rules = contest.rules();
-        UUID profile = profiles.active(id);
-        if (profile == null && profiles.present()) {
-            return null;   // still loading
+        String notNow = profiles.notNow(id);
+        if (notNow != null) {
+            notice(player, notNow);
+            return null;
         }
+        UUID profile = profiles.active(id);
         if (contest.isDisqualified(id)) {
             notice(player, "disqualified");
             return null;
@@ -1107,7 +1121,7 @@ public final class ContestService implements Listener {
             }
             for (Participant entry : target.entries(cropId)) {
                 Player player = Bukkit.getPlayer(entry.player());
-                if (player != null && Objects.equals(entry.profile(), profiles.active(entry.player()))) {
+                if (player != null && profiles.isOn(entry.player(), entry.profile())) {
                     readPlaceholder(player, target.rules(), crop)
                             .ifPresent(value -> apply(player, target.rules(), entry, value));
                 }
