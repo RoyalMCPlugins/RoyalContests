@@ -6,6 +6,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.math.BigDecimal;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.ToDoubleFunction;
 import java.util.logging.Level;
@@ -24,7 +25,8 @@ public final class RewardCoins {
     /** Where a gain goes; {@link EconGuardReporter} outside tests. */
     @FunctionalInterface
     interface Report {
-        void gained(Player player, String action, double amount, double balanceAfter, String item, String note);
+        void gained(Player player, String action, double amount, double balanceAfter, String item, String note,
+                    UUID profile);
     }
 
     private final BooleanSupplier present;
@@ -39,9 +41,9 @@ public final class RewardCoins {
         VaultEconomy economy = new VaultEconomy(plugin);
         this.present = guard::isPresent;
         this.balances = player -> economy.isReady() ? economy.balance(player) : Double.NaN;
-        this.report = (player, action, amount, after, item, note) -> guard.record(player.getUniqueId(),
+        this.report = (player, action, amount, after, item, note, profile) -> guard.record(player.getUniqueId(),
                 player.getName(), SOURCE, action, amount, true, after, null, null,
-                EconGuardReporter.fit(item), EconGuardReporter.fit(note));
+                EconGuardReporter.fit(item), EconGuardReporter.fit(note), profile == null ? null : profile.toString(), null);
     }
 
     RewardCoins(BooleanSupplier present, ToDoubleFunction<Player> balances, Report report, Logger logger) {
@@ -62,7 +64,7 @@ public final class RewardCoins {
     }
 
     /** Reports what the player gained since {@code before}. Does nothing when they gained no coins. */
-    public void paid(Player player, double before, String action, String item, String note) {
+    public void paid(Player player, double before, String action, String item, String note, UUID profile) {
         if (!Double.isFinite(before)) {
             return;
         }
@@ -73,7 +75,7 @@ public final class RewardCoins {
         }
         // decimal arithmetic: 100.3 - 100.1 is 0.2 here, not 0.20000000000000284
         double amount = BigDecimal.valueOf(after).subtract(BigDecimal.valueOf(before)).doubleValue();
-        report.gained(player, action, amount, after, item, note);
+        report.gained(player, action, amount, after, item, note, profile);
     }
 
     private double balance(Player player) {

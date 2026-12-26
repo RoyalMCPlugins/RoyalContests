@@ -1,189 +1,167 @@
 package com.mystipixel.royalcontests.hook;
 
-import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
-import org.bukkit.event.Event;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
+import com.mystipixel.royalcommon.profile.ProfileAnswer;
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileListener;
+import com.mystipixel.royalcommon.profile.ProfileRows;
+import com.mystipixel.royalcommon.profile.ProfileScope;
+import com.mystipixel.royalcommon.profile.Skyblock;
+import com.mystipixel.royalcommon.profile.SkyblockProfile;
+import com.mystipixel.royalcommon.storage.ServerId;
+import com.mystipixel.royalcontests.storage.Database;
+import com.mystipixel.royalcontests.storage.ProfileThings;
 import org.bukkit.plugin.Plugin;
-import org.bukkit.plugin.PluginManager;
 
-import java.lang.reflect.Method;
+import java.io.IOException;
+import java.sql.SQLException;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
-import java.util.logging.Level;
+import java.util.function.ToIntFunction;
 import java.util.logging.Logger;
 
 /**
- * RoyalSkyblock's profiles, when it is installed: which one a player is on, and what happens to them. All by
- * name, so RoyalContests needs no build dependency on it. Without RoyalSkyblock there are no profiles, and
- * everything belongs to the player.
+ * Whose entries, rewards, medals and records are whose: the profile a player is on where RoyalSkyblock runs, the
+ * player everywhere else. {@link ProfileScope} decides which, and moves what belongs to a profile when coop members
+ * leave or RoyalSkyblock comes or goes. While it can't tell, nothing is scored, shown, given or taken.
  */
 public final class SkyblockProfiles {
-
-    private static final String API = "com.mystipixel.royalskyblock.api.";
 
     /** What RoyalContests does when a profile changes. Main thread. */
     public interface Changes {
 
-        /** The player is on another profile now; also fired when they join. */
-        void switched(UUID player);
+        /**
+         * The player is on this profile now and it can be used: after a join, a switch, or a move of its things. Null
+         * when staff gave them back what was on a profile, after RoyalSkyblock was removed.
+         */
+        void arrived(UUID player, UUID profile);
 
-        /** What {@code player} earned on {@code from} now belongs to {@code toPlayer} on {@code to}. */
+        /** What {@code player} had on {@code from} now belongs to {@code toPlayer} on {@code to}. */
         void moved(UUID player, UUID from, UUID toPlayer, UUID to);
 
-        /** What the player earned on this profile is gone: it was deleted, or nobody claimed it in time. */
-        void lost(UUID player, UUID profile);
+        /** What the player had on this profile is gone: it was deleted, or nobody claimed it in time. */
+        void lost(UUID player);
+
+        /** What the player had before RoyalSkyblock waits until they own a profile that isn't Ironman. */
+        void oldThingsWait(UUID player);
+
+        /** What the player had before RoyalSkyblock is on one of their profiles now, {@code here} if on the active one. */
+        void oldThingsMoved(UUID player, boolean here);
     }
 
-    private final Logger logger;
-    private Plugin hooked;
-    private Method activeProfileId;
-    private Method profilesOf;
-    private boolean warned;
-
-    public SkyblockProfiles(Logger logger) {
-        this.logger = logger;
-    }
-
-    /** Whether players have profiles on this server. */
-    public boolean present() {
-        return api() != null;
-    }
-
-    /** The player's active profile; null without RoyalSkyblock, and while a profile is loading. */
-    public UUID active(UUID player) {
-        Method method = api();
-        if (method == null) {
-            return null;
-        }
-        try {
-            return (UUID) method.invoke(null, player);
-        } catch (ReflectiveOperationException | RuntimeException failed) {
-            warnOnce(failed);
-            return null;
-        }
-    }
+    private ProfileScope scope;
 
     /**
-     * Whether something earned on {@code earnedOn} (null: before profiles were stored, or without
-     * RoyalSkyblock) can be handed to the player now. Never while their profile is loading: what they
-     * are given then would be overwritten.
+     * Finds out whether this server has profiles, and starts listening. Nothing may be scored, given or stored before
+     * this has returned; when it throws, the plugin can't run.
      */
-    public boolean canReceive(UUID player, UUID earnedOn) {
-        return canReceive(present(), present() ? active(player) : null, earnedOn);
+    public void start(Plugin plugin, Database database, ToIntFunction<String> bracketRank, Changes changes)
+            throws SQLException, IOException {
+        start(ProfileScope.builder(plugin), database, bracketRank,
+                ServerId.resolve(null, plugin.getDataFolder().toPath()), plugin.getLogger(), changes);
     }
 
-    static boolean canReceive(boolean profiles, UUID active, UUID earnedOn) {
-        return !profiles || active != null && (earnedOn == null || earnedOn.equals(active));
+    void start(ProfileScope.Builder builder, Database database, ToIntFunction<String> bracketRank, String serverId,
+               Logger logger, Changes changes) throws SQLException, IOException {
+        this.scope = builder.perPlayerWord("")
+                .rows(new ProfileThings(database, bracketRank,
+                                () -> scope.skyblock().state() == Skyblock.State.RUNNING, logger),
+                        database.transactions(), database.worker(), "royalcontests", serverId)
+                .listener(new FromScope(changes)).build();
+        scope.start();
+        if (used()) {
+            database.followOldData();
+        }
+    }
+
+    /** For onDisable, before the database closes. */
+    public void stop() {
+        if (scope != null) {
+            scope.stop();
+        }
+    }
+
+    /** For staff commands. */
+    public ProfileScope scope() {
+        return scope;
+    }
+
+    private final class FromScope implements ProfileListener {
+
+        private final Changes changes;
+
+        FromScope(Changes changes) {
+            this.changes = changes;
+        }
+
+        @Override
+        public void loaded(ProfileKey key, boolean join) {
+            changes.arrived(key.player(), Database.uuid(key.scope()));
+        }
+
+        @Override
+        public void moved(ProfileKey from, ProfileKey to, ProfileRows.Why why) {
+            if (to == null) {
+                changes.lost(from.player());
+            } else {
+                changes.moved(from.player(), Database.uuid(from.scope()), to.player(), Database.uuid(to.scope()));
+            }
+        }
+
+        @Override
+        public void oldDataWaits(UUID player) {
+            changes.oldThingsWait(player);
+        }
+
+        @Override
+        public void oldDataMoved(ProfileKey to) {
+            changes.oldThingsMoved(to.player(), to.scope().equals(String.valueOf(scope.skyblock().activeProfile(to.player()))));
+        }
+    }
+
+    /** Whether things belong to profiles on this server. False without RoyalSkyblock. */
+    public boolean used() {
+        return !scope.isPerPlayer();
+    }
+
+    /** Why nothing of the player's can be used right now, as a key of messages.yml; null when it can. */
+    public String notNow(UUID player) {
+        ProfileAnswer answer = scope.now(player);
+        return answer.ready() ? null : answer.reason().passing() ? "profile-loading" : "profile-closed";
+    }
+
+    /** The player's active profile; null without RoyalSkyblock, and whenever {@link #notNow} has a reason. */
+    public UUID active(UUID player) {
+        ProfileAnswer answer = scope.now(player);
+        return answer.ready() ? Database.uuid(answer.key().scope()) : null;
+    }
+
+    /** Whether the player uses what belongs to this profile right now; null is what belongs to none. */
+    public boolean isOn(UUID player, UUID profile) {
+        ProfileAnswer answer = scope.now(player);
+        return answer.ready() && Objects.equals(Database.uuid(answer.key().scope()), profile);
+    }
+
+    /** Whether a reward earned on this profile can be handed to the player now. */
+    public boolean canReceive(UUID player, UUID earnedOn) {
+        return Database.ANY_PROFILE.equals(earnedOn) ? notNow(player) == null : isOn(player, earnedOn);
     }
 
     /** The names of a player's profiles, by id. Empty when they can't be had; may be asked for the null id. */
     public CompletableFuture<Map<UUID, String>> names(UUID player) {
-        if (api() == null || profilesOf == null) {
+        if (!used()) {
             return CompletableFuture.completedFuture(new HashMap<>());
         }
-        try {
-            return ((CompletableFuture<?>) profilesOf.invoke(null, player)).handle((list, error) -> {
-                Map<UUID, String> names = new HashMap<>();
-                if (list instanceof List<?> profiles) {
-                    for (Object profile : profiles) {
-                        names.put((UUID) read(profile, "id"), String.valueOf(read(profile, "name")));
-                    }
+        return scope.skyblock().profilesOf(player).handle((profiles, error) -> {
+            Map<UUID, String> names = new HashMap<>();
+            if (error == null) {
+                for (SkyblockProfile profile : profiles) {
+                    names.put(profile.id(), profile.name());
                 }
-                return names;
-            });
-        } catch (ReflectiveOperationException | RuntimeException failed) {
-            warnOnce(failed);
-            return CompletableFuture.completedFuture(new HashMap<>());
-        }
-    }
-
-    private Method api() {
-        Plugin skyblock = Bukkit.getPluginManager().getPlugin("RoyalSkyblock");
-        if (skyblock == null || !skyblock.isEnabled()) {
-            return null;
-        }
-        if (skyblock != hooked) {
-            hooked = skyblock;
-            activeProfileId = null;
-            profilesOf = null;
-            try {
-                Class<?> api = Class.forName(API + "RoyalSkyblockApi", true, skyblock.getClass().getClassLoader());
-                activeProfileId = api.getMethod("activeProfileId", UUID.class);
-                profilesOf = api.getMethod("profilesOf", UUID.class);
-            } catch (NoSuchMethodException older) {
-                if (activeProfileId == null) {
-                    logger.warning("This RoyalSkyblock doesn't say which profile a player is on; contest rewards"
-                            + " can be claimed on any profile. Update RoyalSkyblock.");
-                }
-            } catch (ReflectiveOperationException | LinkageError missing) {
-                logger.warning("RoyalSkyblock is installed but its API was not found; contest rewards can be"
-                        + " claimed on any profile. Update RoyalSkyblock.");
             }
-        }
-        return activeProfileId;
-    }
-
-    /** Listen for profile changes. Call once, on enable. */
-    public void listen(Plugin owner, PluginManager plugins, Changes changes) {
-        Plugin skyblock = plugins.getPlugin("RoyalSkyblock");
-        if (skyblock == null || !skyblock.isEnabled()) {
-            return;
-        }
-        if (!on(owner, plugins, skyblock, "ProfileSwitchEvent",
-                event -> changes.switched(((Player) read(event, "getPlayer")).getUniqueId()))) {
-            logger.warning("RoyalSkyblock is installed but has no ProfileSwitchEvent; placeholder scores can't "
-                    + "follow profile switches. Update RoyalSkyblock, or set scoring.max-placeholder-gain.");
-        }
-        // older versions lack some of these; their profiles then keep what was earned on them
-        on(owner, plugins, skyblock, "CoopPayoutEvent", event -> {
-            UUID player = ((Player) read(event, "getPlayer")).getUniqueId();
-            changes.moved(player, (UUID) read(event, "getFromProfile"), player, (UUID) read(event, "getToProfile"));
+            return names;
         });
-        on(owner, plugins, skyblock, "CoopForfeitClaimEvent", event -> {
-            UUID profile = (UUID) read(event, "getProfileId");
-            changes.moved((UUID) read(event, "getFormerMember"), profile,
-                    ((Player) read(event, "getPlayer")).getUniqueId(), profile);
-        });
-        on(owner, plugins, skyblock, "CoopForfeitExpireEvent", event ->
-                changes.lost((UUID) read(event, "getFormerMember"), (UUID) read(event, "getProfileId")));
-        on(owner, plugins, skyblock, "ProfileDeleteEvent", event ->
-                changes.lost((UUID) read(event, "getOwner"), (UUID) read(event, "getProfileId")));
-    }
-
-    private boolean on(Plugin owner, PluginManager plugins, Plugin skyblock, String name, Consumer<Event> action) {
-        Class<? extends Event> type;
-        try {
-            type = Class.forName(API + name, true, skyblock.getClass().getClassLoader()).asSubclass(Event.class);
-        } catch (ReflectiveOperationException | ClassCastException | LinkageError missing) {
-            return false;
-        }
-        plugins.registerEvent(type, new Listener() { }, EventPriority.MONITOR, (listener, event) -> {
-            if (type.isInstance(event)) {
-                action.accept(event);
-            }
-        }, owner, false);
-        return true;
-    }
-
-    private static Object read(Object from, String getter) {
-        try {
-            return from.getClass().getMethod(getter).invoke(from);
-        } catch (ReflectiveOperationException changed) {
-            throw new IllegalStateException("RoyalSkyblock's " + from.getClass().getSimpleName() + " has no "
-                    + getter, changed);
-        }
-    }
-
-    private void warnOnce(Exception failed) {
-        if (!warned) {
-            warned = true;
-            logger.log(Level.WARNING, "Could not ask RoyalSkyblock for a player's profile", failed);
-        }
     }
 }

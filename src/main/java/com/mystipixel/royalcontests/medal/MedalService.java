@@ -13,7 +13,6 @@ import org.bukkit.plugin.Plugin;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -46,24 +45,6 @@ public final class MedalService {
         this.lang = lang;
     }
 
-    /** Medals follow what happens to the profile they belong to. */
-    public void moved(UUID player, UUID from, UUID toPlayer, UUID to) {
-        database.moveMedals(player, from, toPlayer, to).thenRun(() -> onMain(() -> {
-            cache.invalidate(player);
-            cache.invalidate(toPlayer);
-        }));
-    }
-
-    public void lost(UUID player, UUID profile) {
-        database.loseMedals(player, profile).thenAccept(had -> {
-            if (!had.isNone()) {
-                plugin.getLogger().info("The contest medals of " + player + " went with their profile " + profile
-                        + ": " + had.gold() + " gold, " + had.silver() + " silver, " + had.bronze() + " bronze.");
-            }
-            onMain(() -> cache.invalidate(player));
-        });
-    }
-
     /** An online player's medals, on the profile they are on. */
     public Medals balance(UUID player) {
         return cache.medals(player);
@@ -87,7 +68,7 @@ public final class MedalService {
     /** Take a price. When the player has left or changed profile by the time it is taken, it goes back. */
     public CompletableFuture<Boolean> take(UUID player, Medals price) {
         UUID profile = profiles.active(player);
-        if (cannotChange(player, profile)) {
+        if (cannotChange(player)) {
             return CompletableFuture.completedFuture(false);
         }
         Take take = new Take(player, profile, price);
@@ -96,7 +77,7 @@ public final class MedalService {
                 take.taken = error == null && Boolean.TRUE.equals(changed)).whenComplete((changed, error) -> onMain(() -> {
             open.remove(take);
             boolean ok = take.taken;
-            if (ok && (Bukkit.getPlayer(player) == null || !Objects.equals(profile, profiles.active(player)))) {
+            if (ok && (Bukkit.getPlayer(player) == null || !profiles.isOn(player, profile))) {
                 ok = false;
                 database.refund(() -> List.of(new Database.MedalChange(player, profile, price)));
             }
@@ -108,7 +89,7 @@ public final class MedalService {
 
     public CompletableFuture<Boolean> give(UUID player, Medals prize) {
         UUID profile = profiles.active(player);
-        if (cannotChange(player, profile)) {
+        if (cannotChange(player)) {
             return CompletableFuture.completedFuture(false);
         }
         CompletableFuture<Boolean> done = new CompletableFuture<>();
@@ -119,8 +100,8 @@ public final class MedalService {
         return done;
     }
 
-    private boolean cannotChange(UUID player, UUID profile) {
-        return Bukkit.getPlayer(player) == null || profile == null && profiles.present();
+    private boolean cannotChange(UUID player) {
+        return Bukkit.getPlayer(player) == null || profiles.notNow(player) != null;
     }
 
     /** Give back prices whose buyers will never hear that they were taken. Before the database closes. */
@@ -141,10 +122,15 @@ public final class MedalService {
      */
     public void buy(Player player, Shop.Item item, Runnable done) {
         UUID id = player.getUniqueId();
-        UUID profile = profiles.active(id);
-        if (profile == null && profiles.present() || !buying.add(id)) {
+        String notNow = profiles.notNow(id);
+        if (notNow != null) {
+            lang.send(player, notNow);
             return;
         }
+        if (!buying.add(id)) {
+            return;
+        }
+        UUID profile = profiles.active(id);
         PendingReward purchase = rewards.purchase(player, item, profile);
         database.buy(purchase, item.id(), item.price(), item.limit()).whenComplete((bought, error) -> onMain(() -> {
             // the second click of a double-click can come after the answer

@@ -37,7 +37,8 @@ public final class StatsCache implements Listener {
     private final CropRegistry crops;
     private final SkyblockProfiles profiles;
     private Database database;
-    private final Map<UUID, Map<String, PlayerStats>> stats = new ConcurrentHashMap<>();
+    // per profile; the null key is for what belongs to none
+    private final Map<UUID, Map<UUID, Map<String, PlayerStats>>> stats = new ConcurrentHashMap<>();
     private final Map<UUID, Map<UUID, Integer>> unclaimed = new ConcurrentHashMap<>();
     private final Map<UUID, Map<UUID, Medals>> medals = new ConcurrentHashMap<>();
     private final Map<String, List<Leader>> leaders = new ConcurrentHashMap<>();
@@ -109,34 +110,26 @@ public final class StatsCache implements Listener {
         if (database == null) {
             return;
         }
-        database.stats(player).thenAccept(rows -> {
-            Map<String, PlayerStats> byCrop = new ConcurrentHashMap<>();
-            for (PlayerStats row : rows) {
-                byCrop.put(row.crop(), row);
-            }
-            stats.put(player, byCrop);
-        });
+        database.stats(player).thenAccept(byProfile -> stats.put(player, byProfile));
         database.pendingCounts(player).thenAccept(counts -> unclaimed.put(player, counts));
         database.medals(player).thenAccept(byProfile -> medals.put(player, byProfile));
     }
 
+    /** The player's record for a crop on the profile they are on; null when there is none, and while it loads. */
     public PlayerStats stats(UUID player, String crop) {
-        Map<String, PlayerStats> byCrop = stats.get(player);
+        Map<String, PlayerStats> byCrop = ofProfile(player, stats);
         return byCrop == null ? null : byCrop.get(crop);
-    }
-
-    public Map<String, PlayerStats> allStats(UUID player) {
-        return stats.getOrDefault(player, Map.of());
     }
 
     /** The player's medals on the profile they are on; none while it loads. */
     public Medals medals(UUID player) {
-        Map<UUID, Medals> byProfile = medals.get(player);
-        UUID profile = profiles.active(player);
-        if (byProfile == null || profile == null && profiles.present()) {
-            return Medals.NONE;
-        }
-        return byProfile.getOrDefault(profile, Medals.NONE);
+        Medals has = ofProfile(player, medals);
+        return has == null ? Medals.NONE : has;
+    }
+
+    private <T> T ofProfile(UUID player, Map<UUID, Map<UUID, T>> all) {
+        Map<UUID, T> byProfile = all.get(player);
+        return byProfile == null || profiles.notNow(player) != null ? null : byProfile.get(profiles.active(player));
     }
 
     /** Rewards the player can claim now: those of the profile they are on. */

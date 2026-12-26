@@ -53,6 +53,14 @@ class BundledTextTest {
     }
 
     @Test
+    void messagesPassedOnAsAKeyShip() throws IOException {
+        YamlConfiguration shipped = load("messages.yml");
+        for (String key : List.of("profile-loading", "profile-closed", "old-things-wait", "old-things-moved")) {
+            assertTrue(shipped.isString(key), "messages.yml ships " + key);
+        }
+    }
+
+    @Test
     void everyMessageKeyInCodeShipsInMessagesYml() throws IOException {
         YamlConfiguration shipped = load("messages.yml");
         List<String> problems = new ArrayList<>();
@@ -73,6 +81,9 @@ class BundledTextTest {
                 String keyArg = args.get(verb.equals("raw") || verb.startsWith("broadcast") ? 0 : 1);
                 if (keyArg.equals("key")) {
                     continue; // forwarded from notice(...)
+                }
+                if (keyArg.equals("notNow")) {
+                    continue; // from SkyblockProfiles.notNow, checked below
                 }
                 Matcher literal = LITERAL.matcher(keyArg);
                 if (!literal.find()) {

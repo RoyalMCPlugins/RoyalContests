@@ -12,7 +12,7 @@ public final class Records {
     private Records() {
     }
 
-    /** A player's lifetime record for one crop. */
+    /** A player's lifetime record for one crop, on one profile. */
     public record PlayerStats(UUID player, String crop, long personalBest, long totalHarvested,
                               int contests, String bestBracket) {
     }
@@ -21,7 +21,7 @@ public final class Records {
      * A reward earned and not yet claimed.
      *
      * @param profile the RoyalSkyblock profile it was earned on, the only one it can be claimed on; null
-     *                when the server had no profiles
+     *                when the server had no profiles, {@link Database#ANY_PROFILE} once staff gave a lost one back
      * @param actions console commands to run on claim; an entry starting {@code [message] } is sent to
      *                the player instead
      */
@@ -35,9 +35,9 @@ public final class Records {
         }
     }
 
-    /** One player's result in one crop of one contest. */
+    /** One player's result in one crop of one contest; {@code profile} is the one they competed on, or null. */
     public record Result(String contestId, String event, String crop, UUID player, String playerName,
-                         long score, int position, int total, String bracket, long finishedAt) {
+                         long score, int position, int total, String bracket, long finishedAt, UUID profile) {
     }
 
     /** One line of a crop's all-time leaderboard. */

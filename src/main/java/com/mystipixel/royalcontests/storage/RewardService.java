@@ -73,9 +73,8 @@ public final class RewardService {
         this.skyblock = new SkyblockSave(plugin.getLogger());
     }
 
-    /** One placing of a finished contest; {@code bracket} is null below the brackets, {@code profile} without
-     *  RoyalSkyblock. */
-    public record Placing(Result result, String eventName, Bracket bracket, String cropName, UUID profile) {
+    /** One placing of a finished contest; {@code bracket} is null below the brackets. */
+    public record Placing(Result result, String eventName, Bracket bracket, String cropName) {
     }
 
     /**
@@ -263,7 +262,7 @@ public final class RewardService {
         return bracket == null ? null : new PendingReward(-1, result.player(), result.playerName(),
                 placing.eventName(), result.crop(), result.score(), result.score(), bracket.id(),
                 bracket.displayName(), result.position(), result.total(),
-                actions(bracket, result, placing.cropName()), System.currentTimeMillis(), placing.profile());
+                actions(bracket, result, placing.cropName()), System.currentTimeMillis(), result.profile());
     }
 
     private void announce(Placing placing, PendingReward reward, Database.Recorded recorded, boolean toClaimLater) {
@@ -330,32 +329,6 @@ public final class RewardService {
         return profiles.canReceive(player.getUniqueId(), reward.profile());
     }
 
-    /** Rewards follow what happens to the profile they were earned on. */
-    public void moved(UUID player, UUID from, UUID toPlayer, UUID to) {
-        database.moveRewards(player, from, toPlayer, to).thenAccept(count -> onMain(() -> {
-            cache.invalidate(player);
-            cache.invalidate(toPlayer);
-        }));
-    }
-
-    /** The player is on a profile: whatever happened to it before, what they earn there is theirs again. */
-    public void arrived(UUID player) {
-        UUID profile = profiles.active(player);
-        if (profile != null) {
-            database.forgetMove(player, profile);
-        }
-    }
-
-    public void lost(UUID player, UUID profile) {
-        database.loseRewards(player, profile).thenAccept(ids -> {
-            if (!ids.isEmpty()) {
-                plugin.getLogger().info("Unclaimed contest rewards of " + player + " went with their profile " + profile
-                        + ": " + ids + ". /royalcontests rewards restore <id> gives one back.");
-            }
-            onMain(() -> cache.invalidate(player));
-        });
-    }
-
     /**
      * Claim one reward. The database takes it atomically before its actions run, so a reward pays out
      * once however fast someone clicks. It is put back, so the player can claim it again, if they left
@@ -368,6 +341,13 @@ public final class RewardService {
 
     private void claim(Player player, PendingReward reward, boolean save, Consumer<Boolean> done) {
         int id = reward.id();
+        UUID owner = player.getUniqueId();
+        String notNow = profiles.notNow(owner);
+        if (notNow != null) {
+            lang.send(player, notNow);
+            done.accept(false);
+            return;
+        }
         if (!canClaimNow(player, reward)) {
             lang.send(player, "reward-other-profile", "%bracket%", reward.bracketDisplay(), "%event%", reward.eventName());
             done.accept(false);
@@ -385,9 +365,9 @@ public final class RewardService {
             done.accept(false);
             return;
         }
-        UUID owner = player.getUniqueId();
+        UUID profile = profiles.active(owner);
         inFlight.put(id, owner);
-        database.claim(id, owner).whenComplete((won, error) -> {
+        database.claim(id, owner, profile).whenComplete((won, error) -> {
             if (error == null && Boolean.TRUE.equals(won)) {
                 taken.add(id);
             }
@@ -405,7 +385,7 @@ public final class RewardService {
                 putBack(owner, reward, null, done);
                 return;
             }
-            if (!canClaimNow(player, reward) || !hasRoom(player)) {
+            if (!profiles.isOn(owner, profile) || !hasRoom(player)) {
                 // they switched profile, or filled their inventory, while the database answered
                 putBack(owner, reward, null, done);
                 return;
@@ -413,13 +393,13 @@ public final class RewardService {
             double before = coins.before(player);
             Outcome outcome = run(player, reward);
             coins.paid(player, before, SHOP.equals(reward.bracket()) ? "medal-shop" : "reward",
-                    Text.strip(reward.bracketDisplay()), Text.strip(reward.eventName()));
+                    Text.strip(reward.bracketDisplay()), Text.strip(reward.eventName()), profile);
             if (outcome.nothingGiven()) {
                 putBack(owner, reward, player, done);
                 return;
             }
             Medals medals = medals(reward);
-            database.paid(id, owner, profiles.active(owner), medals).whenComplete((finished, finishError) -> {
+            database.paid(id, owner, profile, medals).whenComplete((finished, finishError) -> {
                 if (finishError != null || !Boolean.TRUE.equals(finished)) {
                     plugin.getLogger().warning("Reward #" + id + " of " + player.getName() + " was given, but could"
                             + " not be marked as claimed; it stays out of the claim menu. Once the database"
@@ -502,7 +482,13 @@ public final class RewardService {
         skyblock.saveNow(player.getUniqueId());
     }
 
+    /** {@code done} is not called when the player's profile can't be used now; they are told. */
     public void claimAll(Player player, Consumer<Integer> done) {
+        String notNow = profiles.notNow(player.getUniqueId());
+        if (notNow != null) {
+            lang.send(player, notNow);
+            return;
+        }
         database.pending(player.getUniqueId()).thenAccept(waiting -> onMain(() -> {
             List<PendingReward> rewards = waiting.stream().filter(reward -> canClaimNow(player, reward)).toList();
             if (rewards.isEmpty()) {

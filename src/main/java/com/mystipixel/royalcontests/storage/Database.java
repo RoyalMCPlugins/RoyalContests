@@ -1,6 +1,7 @@
 package com.mystipixel.royalcontests.storage;
 
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
+import com.mystipixel.royalcommon.storage.TxRunner;
 import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
@@ -18,10 +19,13 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -62,6 +66,12 @@ public final class Database {
     public static final int MAX_BRACKET_ID = 32;
     public static final int MAX_EVENT_OR_CROP_ID = 64;
 
+    /**
+     * In place of a profile: a reward staff gave back after its own profile was gone, to be claimed on whichever the
+     * player is on. Not the same as no profile, which with RoyalSkyblock means from before it was installed.
+     */
+    public static final UUID ANY_PROFILE = new UUID(0, 0);
+
     /** SQLState of a transaction MySQL gave up for another one. */
     private static final String DEADLOCK = "40001";
     /** MariaDB's error for a row another transaction changed since this one first read. */
@@ -79,6 +89,8 @@ public final class Database {
     private com.mystipixel.royalcommon.storage.Database opened;
     private DataSource pool;
     private boolean mysql;
+    // with RoyalSkyblock: what still names no profile goes where the player's things from before it went
+    private volatile boolean followOldData;
 
     public Database(Plugin plugin) {
         this.plugin = plugin;
@@ -115,6 +127,12 @@ public final class Database {
                     + "personal_best BIGINT DEFAULT 0, total_harvested BIGINT DEFAULT 0, "
                     + "contests_participated INT DEFAULT 0, best_bracket VARCHAR(32) DEFAULT 'NONE', "
                     + "PRIMARY KEY (uuid, crop))");
+            // the same for RoyalSkyblock's profiles; player_stats holds what belongs to no profile
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS profile_stats ("
+                    + "uuid VARCHAR(36) NOT NULL, profile VARCHAR(36) NOT NULL, crop VARCHAR(64) NOT NULL, "
+                    + "personal_best BIGINT NOT NULL DEFAULT 0, total_harvested BIGINT NOT NULL DEFAULT 0, "
+                    + "contests_participated INT NOT NULL DEFAULT 0, best_bracket VARCHAR(32) NOT NULL DEFAULT 'NONE', "
+                    + "PRIMARY KEY (uuid, profile, crop))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS pending_rewards ("
                     + "id " + autoId + ", uuid VARCHAR(36) NOT NULL, player_name VARCHAR(64) NOT NULL, "
                     + "event_name " + text + " NOT NULL, crop VARCHAR(64) NOT NULL, score BIGINT DEFAULT 0, "
@@ -126,9 +144,10 @@ public final class Database {
                     + "id " + autoId + ", contest_id VARCHAR(96) NOT NULL, event VARCHAR(64) NOT NULL, "
                     + "crop VARCHAR(64) NOT NULL, uuid VARCHAR(36) NOT NULL, player_name VARCHAR(64) NOT NULL, "
                     + "score BIGINT NOT NULL, position INT NOT NULL, participants INT NOT NULL, "
-                    + "bracket VARCHAR(32), finished_at BIGINT NOT NULL)");
+                    + "bracket VARCHAR(32), finished_at BIGINT NOT NULL, profile VARCHAR(36))");
             addColumn(s, "pending_rewards", "profile", "VARCHAR(36)");
-            // where a player's things on a profile went when they left it; to_profile is null when they were lost
+            addColumn(s, "contest_results", "profile", "VARCHAR(36)");
+            // where a player's things on a profile went; '' is no profile, and to_profile is null when they were lost
             s.executeUpdate("CREATE TABLE IF NOT EXISTS profile_moves ("
                     + "uuid VARCHAR(36) NOT NULL, profile VARCHAR(36) NOT NULL, to_uuid VARCHAR(36), "
                     + "to_profile VARCHAR(36), PRIMARY KEY (uuid, profile))");
@@ -144,11 +163,13 @@ public final class Database {
                 s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_rewards_uuid ON pending_rewards(uuid, claimed)");
                 s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_results_uuid_time ON contest_results(uuid, finished_at)");
                 s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_stats_crop_best ON player_stats(crop, personal_best)");
+                s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_profile_stats_crop_best ON profile_stats(crop, personal_best)");
                 s.executeUpdate("DROP INDEX IF EXISTS idx_results_uuid");
             } else {
                 createIndexQuietly(s, "CREATE INDEX idx_rewards_uuid ON pending_rewards(uuid, claimed)");
                 createIndexQuietly(s, "CREATE INDEX idx_results_uuid_time ON contest_results(uuid, finished_at)");
                 createIndexQuietly(s, "CREATE INDEX idx_stats_crop_best ON player_stats(crop, personal_best)");
+                createIndexQuietly(s, "CREATE INDEX idx_profile_stats_crop_best ON profile_stats(crop, personal_best)");
                 createIndexQuietly(s, "DROP INDEX idx_results_uuid ON contest_results");
                 widenDisplayColumns(c, s);
             }
@@ -249,6 +270,21 @@ public final class Database {
     /** Whether other servers can use the same data. */
     public boolean isMysql() {
         return mysql;
+    }
+
+    /** Transactions for what moves things between profiles. Only on the {@link #worker}. */
+    public TxRunner transactions() {
+        return opened.tx();
+    }
+
+    /** The one thread everything here runs on, in order. */
+    public Executor worker() {
+        return worker;
+    }
+
+    /** RoyalSkyblock is used here, so nothing new may be left without a profile when the player's old things have one. */
+    public void followOldData() {
+        followOldData = true;
     }
 
     Connection connection() throws SQLException {
@@ -422,9 +458,12 @@ public final class Database {
 
     Recorded record(Connection c, Result result, PendingReward reward, ToIntFunction<String> bracketRank)
             throws SQLException {
+        // the profile they competed on may have been left or deleted since
+        Owner now = ownerNow(c, result.player(), result.profile());
+        UUID profile = !now.lost() && now.player().equals(result.player()) ? now.profile() : result.profile();
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO contest_results (contest_id, event, "
-                + "crop, uuid, player_name, score, position, participants, bracket, finished_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                + "crop, uuid, player_name, score, position, participants, bracket, finished_at, profile) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
             ps.setString(1, result.contestId());
             ps.setString(2, result.event());
             ps.setString(3, result.crop());
@@ -435,48 +474,83 @@ public final class Database {
             ps.setInt(8, result.total());
             ps.setString(9, result.bracket());
             ps.setLong(10, result.finishedAt());
+            ps.setString(11, profile == null ? null : profile.toString());
             ps.executeUpdate();
         }
-        PlayerStats old = readStats(c, result.player(), result.crop());
-        boolean newBest = result.score() > old.personalBest();
-        String best = old.bestBracket();
-        if (result.bracket() != null
-                && bracketRank.applyAsInt(result.bracket()) < bracketRank.applyAsInt(best)) {
-            best = result.bracket();
-        }
-        try (PreparedStatement ps = c.prepareStatement(mysql
-                ? "INSERT INTO player_stats (uuid, crop, personal_best, total_harvested, contests_participated, "
-                + "best_bracket) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE personal_best = VALUES(personal_best), "
-                + "total_harvested = VALUES(total_harvested), contests_participated = VALUES(contests_participated), "
-                + "best_bracket = VALUES(best_bracket)"
-                : "INSERT INTO player_stats (uuid, crop, personal_best, total_harvested, contests_participated, "
-                + "best_bracket) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(uuid, crop) DO UPDATE SET "
-                + "personal_best = excluded.personal_best, total_harvested = excluded.total_harvested, "
-                + "contests_participated = excluded.contests_participated, best_bracket = excluded.best_bracket")) {
-            ps.setString(1, result.player().toString());
-            ps.setString(2, result.crop());
-            ps.setLong(3, Math.max(old.personalBest(), result.score()));
-            ps.setLong(4, old.totalHarvested() + result.score());
-            ps.setInt(5, old.contests() + 1);
-            ps.setString(6, best == null ? "NONE" : best);
-            ps.executeUpdate();
-        }
+        boolean newBest = !now.lost() && addStats(c, result.player(), profile, new PlayerStats(result.player(), result.crop(),
+                result.score(), result.score(), 1, result.bracket() == null ? "NONE" : result.bracket()), bracketRank);
         int rewardId = reward == null ? -1 : insertReward(c, reward);
         return new Recorded(newBest, rewardId);
     }
 
-    private static PlayerStats readStats(Connection c, UUID player, String crop) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM player_stats WHERE uuid = ? AND crop = ?")) {
+    /** Fold more into a player's record for a crop. True when it holds a new personal best. */
+    boolean addStats(Connection c, UUID player, UUID profile, PlayerStats more, ToIntFunction<String> bracketRank)
+            throws SQLException {
+        PlayerStats old = readStats(c, player, profile, more.crop());
+        String best = old.bestBracket() == null
+                || bracketRank.applyAsInt(more.bestBracket()) < bracketRank.applyAsInt(old.bestBracket())
+                ? more.bestBracket() : old.bestBracket();
+        String columns = "personal_best, total_harvested, contests_participated, best_bracket";
+        String into = profile == null ? "INSERT INTO player_stats (uuid, crop, " + columns + ") VALUES (?, ?, ?, ?, ?, ?) "
+                : "INSERT INTO profile_stats (uuid, crop, " + columns + ", profile) VALUES (?, ?, ?, ?, ?, ?, ?) ";
+        try (PreparedStatement ps = c.prepareStatement(into + (mysql
+                ? "ON DUPLICATE KEY UPDATE personal_best = VALUES(personal_best), "
+                + "total_harvested = VALUES(total_harvested), contests_participated = VALUES(contests_participated), "
+                + "best_bracket = VALUES(best_bracket)"
+                : "ON CONFLICT(uuid, " + (profile == null ? "" : "profile, ") + "crop) DO UPDATE SET "
+                + "personal_best = excluded.personal_best, total_harvested = excluded.total_harvested, "
+                + "contests_participated = excluded.contests_participated, best_bracket = excluded.best_bracket"))) {
             ps.setString(1, player.toString());
-            ps.setString(2, crop);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return stats(rs, player);
-                }
+            ps.setString(2, more.crop());
+            ps.setLong(3, Math.max(old.personalBest(), more.personalBest()));
+            ps.setLong(4, old.totalHarvested() + more.totalHarvested());
+            ps.setInt(5, old.contests() + more.contests());
+            ps.setString(6, best == null ? "NONE" : best);
+            if (profile != null) {
+                ps.setString(7, profile.toString());
             }
+            ps.executeUpdate();
+        }
+        return more.personalBest() > old.personalBest();
+    }
+
+    // locked, or another server could move the row to another profile before it is written back
+    private PlayerStats readStats(Connection c, UUID player, UUID profile, String crop) throws SQLException {
+        for (PlayerStats stats : readStats(c, player, profile, " AND crop = ?" + lock(), crop)) {
+            return stats;
         }
         return new PlayerStats(player, crop, 0, 0, 0, "NONE");
+    }
+
+    /** Every crop's record of a player on a profile, locked. */
+    List<PlayerStats> lockStats(Connection c, UUID player, UUID profile) throws SQLException {
+        return readStats(c, player, profile, lock(), null);
+    }
+
+    private static List<PlayerStats> readStats(Connection c, UUID player, UUID profile, String rest, String crop)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(profile == null ? "SELECT * FROM player_stats WHERE uuid = ?" + rest
+                : "SELECT * FROM profile_stats WHERE uuid = ? AND profile = ?" + rest)) {
+            int i = 1;
+            ps.setString(i++, player.toString());
+            if (profile != null) {
+                ps.setString(i++, profile.toString());
+            }
+            if (crop != null) {
+                ps.setString(i, crop);
+            }
+            List<PlayerStats> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(stats(rs, player));
+                }
+            }
+            return out;
+        }
+    }
+
+    private String lock() {
+        return mysql ? " FOR UPDATE" : "";
     }
 
     private static PlayerStats stats(ResultSet rs, UUID player) throws SQLException {
@@ -484,19 +558,22 @@ public final class Database {
                 rs.getLong("total_harvested"), rs.getInt("contests_participated"), rs.getString("best_bracket"));
     }
 
-    /** A player's latest results, newest first. */
-    public CompletableFuture<List<Result>> history(UUID player, int limit) {
+    /** A player's latest results on a profile, newest first. */
+    public CompletableFuture<List<Result>> history(UUID player, UUID profile, int limit) {
         return submit("loading contest history", c -> {
             List<Result> out = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT * FROM contest_results WHERE uuid = ? ORDER BY finished_at DESC, id DESC LIMIT ?")) {
+                    "SELECT * FROM contest_results WHERE uuid = ? AND COALESCE(profile, '') = ? "
+                            + "ORDER BY finished_at DESC, id DESC LIMIT ?")) {
                 ps.setString(1, player.toString());
-                ps.setInt(2, limit);
+                ps.setString(2, key(profile));
+                ps.setInt(3, limit);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         out.add(new Result(rs.getString("contest_id"), rs.getString("event"), rs.getString("crop"), player,
                                 rs.getString("player_name"), rs.getLong("score"), rs.getInt("position"),
-                                rs.getInt("participants"), rs.getString("bracket"), rs.getLong("finished_at")));
+                                rs.getInt("participants"), rs.getString("bracket"), rs.getLong("finished_at"),
+                                uuid(rs.getString("profile"))));
                     }
                 }
             }
@@ -514,14 +591,19 @@ public final class Database {
         });
     }
 
-    public CompletableFuture<List<PlayerStats>> stats(UUID player) {
+    /** A player's records by crop, per profile; the null key is for those on no profile. */
+    public CompletableFuture<Map<UUID, Map<String, PlayerStats>>> stats(UUID player) {
         return submit("loading stats", c -> {
-            List<PlayerStats> out = new ArrayList<>();
-            try (PreparedStatement ps = c.prepareStatement("SELECT * FROM player_stats WHERE uuid = ?")) {
+            Map<UUID, Map<String, PlayerStats>> out = new HashMap<>();
+            for (PlayerStats stats : readStats(c, player, null, "", null)) {
+                out.computeIfAbsent(null, none -> new HashMap<>()).put(stats.crop(), stats);
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT * FROM profile_stats WHERE uuid = ?")) {
                 ps.setString(1, player.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        out.add(stats(rs, player));
+                        PlayerStats stats = stats(rs, player);
+                        out.computeIfAbsent(uuid(rs.getString("profile")), profile -> new HashMap<>()).put(stats.crop(), stats);
                     }
                 }
             }
@@ -529,21 +611,29 @@ public final class Database {
         });
     }
 
-    /** A crop's all-time best scores, one per player. */
+    /** A crop's all-time best scores, one per player: the best of their profiles. */
     public CompletableFuture<List<Leader>> leaderboard(String crop, int limit) {
         return submit("loading a leaderboard", c -> {
             List<Leader> out = new ArrayList<>();
-            try (PreparedStatement ps = c.prepareStatement("SELECT s.uuid, s.personal_best, "
-                    + "(SELECT r.player_name FROM contest_results r WHERE r.uuid = s.uuid ORDER BY r.finished_at DESC LIMIT 1) AS name "
-                    + "FROM player_stats s WHERE s.crop = ? AND s.personal_best > 0 "
-                    + "ORDER BY s.personal_best DESC LIMIT ?")) {
+            // the first query reads its rows from an index in order, so a big table costs nothing without profiles
+            try (PreparedStatement ps = c.prepareStatement("SELECT b.uuid, b.best, "
+                    + "(SELECT r.player_name FROM contest_results r WHERE r.uuid = b.uuid ORDER BY r.finished_at DESC LIMIT 1) AS name "
+                    + "FROM (SELECT a.uuid, MAX(a.best) AS best FROM ("
+                    + "SELECT * FROM (SELECT uuid, personal_best AS best FROM player_stats WHERE crop = ? AND personal_best > 0 "
+                    + "ORDER BY personal_best DESC LIMIT ?) o UNION ALL "
+                    + "SELECT * FROM (SELECT uuid, MAX(personal_best) AS best FROM profile_stats WHERE crop = ? AND personal_best > 0 "
+                    + "GROUP BY uuid ORDER BY best DESC LIMIT ?) p"
+                    + ") a GROUP BY a.uuid) b ORDER BY b.best DESC LIMIT ?")) {
                 ps.setString(1, crop);
                 ps.setInt(2, limit);
+                ps.setString(3, crop);
+                ps.setInt(4, limit);
+                ps.setInt(5, limit);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String name = rs.getString("name");
                         out.add(new Leader(UUID.fromString(rs.getString("uuid")), name == null ? "?" : name,
-                                rs.getLong("personal_best")));
+                                rs.getLong("best")));
                     }
                 }
             }
@@ -551,7 +641,7 @@ public final class Database {
         });
     }
 
-    private static int insertReward(Connection c, PendingReward reward) throws SQLException {
+    private int insertReward(Connection c, PendingReward reward) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO pending_rewards (uuid, player_name, "
                 + "event_name, crop, score, personal_best, bracket, bracket_display, position, "
                 + "total_participants, commands, timestamp, claimed, profile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
@@ -604,7 +694,8 @@ public final class Database {
         return raw == null || raw.isEmpty() ? List.of() : Arrays.asList(raw.split("\\|\\|"));
     }
 
-    private static UUID uuid(String raw) {
+    /** The id of a profile as it is stored; null when there is none. */
+    public static UUID uuid(String raw) {
         return raw == null || raw.isEmpty() ? null : UUID.fromString(raw);
     }
 
@@ -625,7 +716,7 @@ public final class Database {
         });
     }
 
-    private static String key(UUID profile) {
+    static String key(UUID profile) {
         return profile == null ? "" : profile.toString();
     }
 
@@ -652,7 +743,7 @@ public final class Database {
     }
 
     // one conditional update, so two servers can't spend the same medal
-    private boolean changeMedals(Connection c, UUID player, UUID profile, Medals by) throws SQLException {
+    boolean changeMedals(Connection c, UUID player, UUID profile, Medals by) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement((mysql ? "INSERT IGNORE" : "INSERT OR IGNORE")
                 + " INTO medals (uuid, profile) VALUES (?, ?)")) {
             ps.setString(1, player.toString());
@@ -706,7 +797,7 @@ public final class Database {
         });
     }
 
-    private void addPurchases(Connection c, UUID player, UUID profile, String item, int count) throws SQLException {
+    void addPurchases(Connection c, UUID player, UUID profile, String item, int count) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO medal_purchases (uuid, profile, item, bought) "
                 + "VALUES (?, ?, ?, ?) " + (mysql ? "ON DUPLICATE KEY UPDATE bought = bought + VALUES(bought)"
                 : "ON CONFLICT(uuid, profile, item) DO UPDATE SET bought = bought + excluded.bought"))) {
@@ -723,7 +814,7 @@ public final class Database {
         return submit("loading medal shop purchases", c -> purchases(c, player, profile));
     }
 
-    private static Map<String, Integer> purchases(Connection c, UUID player, UUID profile) throws SQLException {
+    static Map<String, Integer> purchases(Connection c, UUID player, UUID profile) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT item, bought FROM medal_purchases WHERE uuid = ? AND profile = ?")) {
             ps.setString(1, player.toString());
@@ -738,38 +829,11 @@ public final class Database {
         }
     }
 
-    /**
-     * Medals follow their profile like rewards do. What was bought counts on the new profile only when it is
-     * the same player's: their limits stay theirs. Safe to repeat.
-     */
-    public CompletableFuture<Void> moveMedals(UUID player, UUID from, UUID toPlayer, UUID to) {
-        return submit("moving medals to another profile", c -> transaction(c, () -> {
-            Medals had = takeAll(c, player, from);
-            if (!had.isNone()) {
-                changeMedals(c, toPlayer, to, had);
-            }
-            if (player.equals(toPlayer)) {
-                for (Map.Entry<String, Integer> bought : purchases(c, player, from).entrySet()) {
-                    addPurchases(c, player, to, bought.getKey(), bought.getValue());
-                }
-            }
-            forgetPurchases(c, player, from);
-            return null;
-        }));
-    }
-
-    /** The profile is gone, and its medals with it. Returns how many there were. */
-    public CompletableFuture<Medals> loseMedals(UUID player, UUID profile) {
-        return submit("dropping a profile's medals", c -> transaction(c, () -> {
-            forgetPurchases(c, player, profile);
-            return takeAll(c, player, profile);
-        }));
-    }
-
-    private Medals takeAll(Connection c, UUID player, UUID profile) throws SQLException {
+    /** Take every medal off a profile. */
+    Medals takeAll(Connection c, UUID player, UUID profile) throws SQLException {
         Medals had = Medals.NONE;
         try (PreparedStatement ps = c.prepareStatement("SELECT gold, silver, bronze FROM medals WHERE uuid = ? "
-                + "AND profile = ?" + (mysql ? " FOR UPDATE" : ""))) {
+                + "AND profile = ?" + lock())) {
             ps.setString(1, player.toString());
             ps.setString(2, key(profile));
             try (ResultSet rs = ps.executeQuery()) {
@@ -786,7 +850,7 @@ public final class Database {
         return had;
     }
 
-    private static void forgetPurchases(Connection c, UUID player, UUID profile) throws SQLException {
+    static void forgetPurchases(Connection c, UUID player, UUID profile) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM medal_purchases WHERE uuid = ? AND profile = ?")) {
             ps.setString(1, player.toString());
             ps.setString(2, key(profile));
@@ -795,45 +859,26 @@ public final class Database {
     }
 
     /**
-     * Give the rewards a player has waiting on one profile to a player on another: a coop member who left and
-     * was paid out, or one whose things were claimed by the coop. Safe to repeat.
-     */
-    public CompletableFuture<Integer> moveRewards(UUID player, UUID from, UUID toPlayer, UUID to) {
-        return submit("moving rewards to another profile", c -> transaction(c, () -> {
-            forgetMove(c, toPlayer, to);
-            rememberMove(c, player, from, toPlayer, to);
-            try (PreparedStatement ps = c.prepareStatement("UPDATE pending_rewards SET uuid = ?, profile = ? "
-                    + "WHERE uuid = ? AND profile = ? AND claimed = ?")) {
-                ps.setString(1, toPlayer.toString());
-                ps.setString(2, to.toString());
-                ps.setString(3, player.toString());
-                ps.setString(4, from.toString());
-                ps.setInt(5, UNCLAIMED);
-                return ps.executeUpdate();
-            }
-        }));
-    }
-
-    /**
      * A move is remembered, because a reward can turn up afterwards that still names the old profile: a contest
-     * that was running, a claim that is put back, a stuck reward staff restore.
+     * that was running, a claim that is put back, a stuck reward staff restore. The things of {@code from} are lost
+     * when {@code toPlayer} is null; a null profile is none.
      */
-    private static void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
+    static void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
         forgetMove(c, player, from);
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO profile_moves (uuid, profile, to_uuid, to_profile) VALUES (?, ?, ?, ?)")) {
             ps.setString(1, player.toString());
-            ps.setString(2, from.toString());
+            ps.setString(2, key(from));
             ps.setString(3, toPlayer == null ? null : toPlayer.toString());
-            ps.setString(4, to == null ? null : to.toString());
+            ps.setString(4, toPlayer == null ? null : key(to));
             ps.executeUpdate();
         }
     }
 
-    private static void forgetMove(Connection c, UUID player, UUID profile) throws SQLException {
+    static void forgetMove(Connection c, UUID player, UUID profile) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM profile_moves WHERE uuid = ? AND profile = ?")) {
             ps.setString(1, player.toString());
-            ps.setString(2, profile.toString());
+            ps.setString(2, key(profile));
             ps.executeUpdate();
         }
     }
@@ -850,24 +895,25 @@ public final class Database {
     private record Owner(UUID player, UUID profile, boolean lost) {
     }
 
-    /** Where a player's things on a profile are now. */
-    private static Owner ownerNow(Connection c, UUID player, UUID profile) throws SQLException {
+    // Where a player's things on a profile are now. The answer is locked: a move on another server waits until what
+    // is stored by it is there, and takes that along.
+    private Owner ownerNow(Connection c, UUID player, UUID profile) throws SQLException {
         Owner owner = new Owner(player, profile, false);
         // each step leads to a profile that was in use later; the limit only guards against damaged data
-        for (int step = 0; step < 20 && owner.profile() != null; step++) {
+        for (int step = 0; step < 20 && (owner.profile() != null || followOldData); step++) {
             try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT to_uuid, to_profile FROM profile_moves WHERE uuid = ? AND profile = ?")) {
+                    "SELECT to_uuid, to_profile FROM profile_moves WHERE uuid = ? AND profile = ?" + lock())) {
                 ps.setString(1, owner.player().toString());
-                ps.setString(2, owner.profile().toString());
+                ps.setString(2, key(owner.profile()));
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
                         return owner;
                     }
-                    UUID to = uuid(rs.getString("to_profile"));
+                    String to = rs.getString("to_profile");
                     if (to == null) {
                         return new Owner(owner.player(), owner.profile(), true);
                     }
-                    owner = new Owner(uuid(rs.getString("to_uuid")), to, false);
+                    owner = new Owner(uuid(rs.getString("to_uuid")), uuid(to), false);
                 }
             }
         }
@@ -875,7 +921,7 @@ public final class Database {
     }
 
     // an unclaimed reward goes where the rest of its profile's things went
-    private static void followMoves(Connection c, int id) throws SQLException {
+    private void followMoves(Connection c, int id) throws SQLException {
         Owner named;
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT uuid, profile FROM pending_rewards WHERE id = ? AND claimed = ?")) {
@@ -895,7 +941,7 @@ public final class Database {
         try (PreparedStatement ps = c.prepareStatement(
                 "UPDATE pending_rewards SET uuid = ?, profile = ?, claimed = ? WHERE id = ?")) {
             ps.setString(1, now.player().toString());
-            ps.setString(2, now.profile().toString());
+            ps.setString(2, now.profile() == null ? null : now.profile().toString());
             ps.setInt(3, now.lost() ? LOST : UNCLAIMED);
             ps.setInt(4, id);
             ps.executeUpdate();
@@ -905,7 +951,7 @@ public final class Database {
     // staff gave it back knowingly: with its profile gone, it can be claimed on any
     private static void freeIfLost(Connection c, int id) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
-                "UPDATE pending_rewards SET claimed = ?, profile = NULL WHERE id = ? AND claimed = ?")) {
+                "UPDATE pending_rewards SET claimed = ?, profile = '" + ANY_PROFILE + "' WHERE id = ? AND claimed = ?")) {
             ps.setInt(1, UNCLAIMED);
             ps.setInt(2, id);
             ps.setInt(3, LOST);
@@ -914,48 +960,52 @@ public final class Database {
     }
 
     // medals owed for something that began on a profile which may have been left since
-    private void addMedals(Connection c, UUID player, UUID profile, Medals medals) throws SQLException {
+    void addMedals(Connection c, UUID player, UUID profile, Medals medals) throws SQLException {
         Owner now = ownerNow(c, player, profile);
         if (!now.lost()) {
             changeMedals(c, now.player(), now.profile(), medals);
         }
     }
 
-    /** The profile a player's rewards were earned on is gone, and they with it. Returns their ids. */
-    public CompletableFuture<List<Integer>> loseRewards(UUID player, UUID profile) {
-        return submit("dropping a profile's rewards", c -> transaction(c, () -> {
-            rememberMove(c, player, profile, null, null);
-            List<Integer> ids = new ArrayList<>();
-            try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT id FROM pending_rewards WHERE uuid = ? AND profile = ? AND claimed = ?")) {
-                ps.setString(1, player.toString());
-                ps.setString(2, profile.toString());
-                ps.setInt(3, UNCLAIMED);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        ids.add(rs.getInt("id"));
+    /** The profiles a player has something on. */
+    public CompletableFuture<Set<UUID>> profilesOf(UUID player) {
+        return submit("listing a player's profiles", c -> {
+            Set<UUID> out = new LinkedHashSet<>();
+            for (String table : List.of("profile_stats WHERE uuid = ?", "medals WHERE uuid = ? AND gold + silver + bronze > 0",
+                    "medal_purchases WHERE uuid = ?", "pending_rewards WHERE uuid = ? AND claimed IN (" + UNCLAIMED + ", " + PAYING + ")")) {
+                try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT profile FROM " + table)) {
+                    ps.setString(1, player.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            out.add(uuid(rs.getString(1)));
+                        }
                     }
                 }
             }
-            try (PreparedStatement ps = c.prepareStatement(
-                    "UPDATE pending_rewards SET claimed = ? WHERE uuid = ? AND profile = ? AND claimed = ?")) {
-                ps.setInt(1, LOST);
-                ps.setString(2, player.toString());
-                ps.setString(3, profile.toString());
-                ps.setInt(4, UNCLAIMED);
-                ps.executeUpdate();
-            }
-            return ids;
-        }));
+            out.remove(null);
+            out.remove(ANY_PROFILE);
+            return out;
+        });
     }
 
     /**
      * Take a reward for a claim, if it is still unclaimed and belongs to this player: it moves to
      * {@link #PAYING} until {@link #paid} or {@link #unclaim}. Returns true only for the one call that
      * took it; this atomic update is the whole defence against double-claiming.
+     *
+     * @param profile the one the player is on, which a reward for {@link #ANY_PROFILE} belongs to from now on
      */
-    public CompletableFuture<Boolean> claim(int id, UUID player) {
-        return move("claiming a reward", id, player, UNCLAIMED, PAYING);
+    public CompletableFuture<Boolean> claim(int id, UUID player, UUID profile) {
+        return submit("claiming a reward", c -> {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE pending_rewards SET claimed = " + PAYING
+                    + ", profile = CASE WHEN profile = '" + ANY_PROFILE + "' THEN ? ELSE profile END "
+                    + "WHERE id = ? AND uuid = ? AND claimed = " + UNCLAIMED)) {
+                ps.setString(1, profile == null ? null : profile.toString());
+                ps.setInt(2, id);
+                ps.setString(3, player.toString());
+                return ps.executeUpdate() == 1;
+            }
+        });
     }
 
     /**
@@ -966,7 +1016,7 @@ public final class Database {
         return submit("finishing a claim", c -> transaction(c, () -> {
             boolean done = move(c, id, player, PAYING, CLAIMED);
             if (done && !medals.isNone()) {
-                changeMedals(c, player, profile, medals);
+                addMedals(c, player, profile, medals);
             }
             return done;
         }));
@@ -977,7 +1027,7 @@ public final class Database {
         return submit("putting back a reward", c -> transaction(c, () -> unclaim(c, id, player)));
     }
 
-    private static boolean unclaim(Connection c, int id, UUID player) throws SQLException {
+    private boolean unclaim(Connection c, int id, UUID player) throws SQLException {
         boolean done = move(c, id, player, PAYING, UNCLAIMED);
         if (done) {
             followMoves(c, id);
@@ -1013,10 +1063,6 @@ public final class Database {
 
     /** Medals to add to a player's balance on a profile. */
     public record MedalChange(UUID player, UUID profile, Medals by) {
-    }
-
-    private CompletableFuture<Boolean> move(String what, int id, UUID player, int from, int to) {
-        return submit(what, c -> move(c, id, player, from, to));
     }
 
     private static boolean move(Connection c, int id, UUID player, int from, int to) throws SQLException {
@@ -1078,7 +1124,7 @@ public final class Database {
 
     /** Give a claimed reward once more, as a new one to claim. The new reward's id, or -1 if it isn't a claimed one. */
     public CompletableFuture<Integer> reissue(int id) {
-        return submit("giving a reward again", c -> {
+        return submit("giving a reward again", c -> transaction(c, () -> {
             String columns = "uuid, player_name, event_name, crop, score, personal_best, bracket, bracket_display, position, "
                     + "total_participants, commands, timestamp, profile";
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO pending_rewards (" + columns + ", claimed) SELECT "
@@ -1096,7 +1142,7 @@ public final class Database {
                 freeIfLost(c, fresh);
                 return fresh;
             }
-        });
+        }));
     }
 
     /**
@@ -1123,7 +1169,7 @@ public final class Database {
                 }
             }
             try (PreparedStatement ps = c.prepareStatement(giveBack
-                    ? "UPDATE pending_rewards SET profile = CASE WHEN claimed = " + LOST + " THEN NULL ELSE profile END, "
+                    ? "UPDATE pending_rewards SET profile = CASE WHEN claimed = " + LOST + " THEN '" + ANY_PROFILE + "' ELSE profile END, "
                     + "claimed = " + UNCLAIMED + " WHERE id = ? AND claimed IN (" + PAYING + ", " + LOST + ")"
                     : "UPDATE pending_rewards SET claimed = " + CLAIMED + " WHERE id = ? AND claimed = " + PAYING)) {
                 ps.setInt(1, id);
