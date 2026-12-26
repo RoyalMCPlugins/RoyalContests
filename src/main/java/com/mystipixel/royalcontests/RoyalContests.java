@@ -49,6 +49,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
 
 /**
@@ -183,13 +184,11 @@ public final class RoyalContests extends JavaPlugin {
     private final class ProfileChanges implements SkyblockProfiles.Changes {
 
         @Override
-        public void arrived(UUID player, UUID profile) {
+        public CompletableFuture<?> arrived(UUID player, UUID profile) {
             contests.rebaseline(player);
-            if (profile != null) {
-                // whatever happened to it before, what they earn there is theirs again
-                database.forgetMove(player, profile);
-            }
             cache.invalidate(player);
+            // whatever happened to it before, what they earn there is theirs again
+            return profile == null ? CompletableFuture.completedFuture(null) : database.forgetMove(player, profile);
         }
 
         @Override

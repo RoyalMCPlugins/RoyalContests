@@ -562,6 +562,14 @@ class DatabaseTest {
                 stored.forEach(java.util.concurrent.CompletableFuture::join);
             }
             assertEquals(4_800, count("player_stats"));
+            // and when it is the same new player on both, neither is lost
+            for (int round = 0; round < 40; round++) {
+                UUID who = UUID.randomUUID();
+                var one = database.record(List.of(scored("a@1", who, 10, "gold", null)), RANK);
+                other.record(List.of(scored("a@2", who, 5, null, null)), RANK).join();
+                one.join();
+                assertEquals(new PlayerStats(who, "wheat", 10, 15, 2, "gold"), database.stats(who).join().get(null).get("wheat"));
+            }
         } finally {
             other.close();
         }

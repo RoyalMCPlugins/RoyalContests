@@ -70,10 +70,8 @@ class SkyblockProfilesTest {
         profiles.start(ProfileScope.builder(folder, LOG).skyblock(skyblock).mainThread(main), database, id -> 0, "one", LOG,
                 new SkyblockProfiles.Changes() {
                     @Override
-                    public void arrived(UUID who, UUID profile) {
-                        if (profile != null) {
-                            database.forgetMove(who, profile);
-                        }
+                    public CompletableFuture<?> arrived(UUID who, UUID profile) {
+                        return profile == null ? CompletableFuture.completedFuture(null) : database.forgetMove(who, profile);
                     }
 
                     @Override
@@ -329,7 +327,7 @@ class SkyblockProfilesTest {
     }
 
     @Test
-    void whatIsEarnedAfterComingBackStaysThoughTheDatabaseWasAway() throws Exception {
+    void nothingIsEarnedOnAProfileBeforeItIsStoredThatTheyAreBack() throws Exception {
         PretendSkyblock skyblock = boot(new PretendSkyblock());
         UUID coop = skyblock.create(mate, "normal");
         UUID solo = skyblock.create(player, "normal");
@@ -342,8 +340,14 @@ class SkyblockProfilesTest {
         skyblock.addMember(coop, player);
         assertTrue(skyblock.switchTo(player, coop));
         settle(skyblock);
-        // through the pool, as everything of the plugin's fails now
-        DatabaseTestAccess.runBeside(database, "ALTER TABLE moves_away RENAME TO profile_moves");
+        assertEquals("profile-loading", profiles.notNow(player));
+        assertNull(profiles.active(player));
+        assertFalse(profiles.isOn(player, coop));
+        DatabaseTestAccess.run(database, "ALTER TABLE moves_away RENAME TO profile_moves");
+        Thread.sleep(3_100);
+        profiles.notNow(player);
+        settle(skyblock);
+        assertNull(profiles.notNow(player));
         earn(player, coop);
         assertEquals(List.of(coop), rewards(player));
         assertEquals(1, contests(player, coop));

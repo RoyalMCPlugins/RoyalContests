@@ -2,7 +2,6 @@ package com.mystipixel.royalcontests.storage;
 
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.TxRunner;
-import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
@@ -20,7 +19,6 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -95,8 +93,6 @@ public final class Database {
     private boolean mysql;
     // with RoyalSkyblock: what still names no profile goes where the player's things from before it went
     private volatile boolean followOldData;
-    // profiles players are back on, until the database has forgotten that their things went elsewhere; worker only
-    private final Set<Owner> backOn = new LinkedHashSet<>();
 
     public Database(Plugin plugin) {
         this.plugin = plugin;
@@ -293,6 +289,10 @@ public final class Database {
         followOldData = true;
     }
 
+    boolean followsOldData() {
+        return followOldData;
+    }
+
     Connection connection() throws SQLException {
         return pool.getConnection();
     }
@@ -301,7 +301,6 @@ public final class Database {
     <T> CompletableFuture<T> quietly(Query<T> query) {
         return CompletableFuture.supplyAsync(() -> {
             try (Connection connection = pool.getConnection()) {
-                forgetMoves(connection);
                 return query.run(connection);
             } catch (SQLException failed) {
                 throw new IllegalStateException(failed.getMessage(), failed);
@@ -312,7 +311,6 @@ public final class Database {
     <T> CompletableFuture<T> submit(String what, Query<T> query) {
         return CompletableFuture.supplyAsync(() -> {
             try (Connection connection = pool.getConnection()) {
-                forgetMoves(connection);
                 return query.run(connection);
             } catch (SQLException failed) {
                 logger.log(Level.SEVERE, "Database: " + what + " failed", failed);
@@ -369,7 +367,6 @@ public final class Database {
                 }
             }
             try (Connection c = pool.getConnection()) {
-                forgetMoves(c);
                 // a commit whose reply was lost looks like a failure; never write a contest twice
                 if ((maybeSaved || attempt > 0) && alreadyRecorded(c, placings)) {
                     logger.info("Contest " + placings.get(0).result().contestId()
@@ -491,20 +488,7 @@ public final class Database {
         boolean newBest = !now.lost() && addStats(c, result.player(), profile, new PlayerStats(result.player(), result.crop(),
                 result.score(), result.score(), 1, result.bracket() == null ? "NONE" : result.bracket()), bracketRank);
         int rewardId = reward == null ? -1 : insertReward(c, reward);
-        if (followOldData && result.profile() == null && profile == null) {
-            lookAgain(c, result.player());
-        }
         return new Recorded(newBest, rewardId);
-    }
-
-    // The player had nothing from before RoyalSkyblock, and was noted down as dealt with. Now they have: a contest from
-    // before was stored late. Without the note it is moved like anybody's old things when they next join.
-    private static void lookAgain(Connection c, UUID player) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + SkyblockProfiles.TABLE_PREFIX
-                + "_profile_players WHERE player = ? AND profile = ''")) {
-            ps.setString(1, player.toString());
-            ps.executeUpdate();
-        }
     }
 
     /** Fold more into a player's record for a crop. True when it holds a new personal best. */
@@ -538,11 +522,19 @@ public final class Database {
         return more.personalBest() > old.personalBest();
     }
 
-    // Locked, or another server could move the row to another profile before it is written back. Not when there is none
-    // without a profile: two servers storing new players would only be in each other's way.
+    // Locked, or another server could move or change the row before it is written back. A missing one is made first:
+    // asking MySQL to lock what isn't there makes servers that store new players get in each other's way.
     private PlayerStats readStats(Connection c, UUID player, UUID profile, String crop) throws SQLException {
-        if (mysql && profile == null && readStats(c, player, null, " AND crop = ?", crop).isEmpty()) {
-            return new PlayerStats(player, crop, 0, 0, 0, "NONE");
+        if (mysql && readStats(c, player, profile, " AND crop = ?", crop).isEmpty()) {
+            try (PreparedStatement ps = c.prepareStatement(profile == null ? "INSERT IGNORE INTO player_stats (uuid, crop) VALUES (?, ?)"
+                    : "INSERT IGNORE INTO profile_stats (uuid, crop, profile) VALUES (?, ?, ?)")) {
+                ps.setString(1, player.toString());
+                ps.setString(2, crop);
+                if (profile != null) {
+                    ps.setString(3, profile.toString());
+                }
+                ps.executeUpdate();
+            }
         }
         for (PlayerStats stats : readStats(c, player, profile, " AND crop = ?" + lock(), crop)) {
             return stats;
@@ -896,8 +888,7 @@ public final class Database {
      * that was running, a claim that is put back, a stuck reward staff restore. The things of {@code from} are lost
      * when {@code toPlayer} is null; a null profile is none.
      */
-    void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
-        backOn.remove(new Owner(player, from, false));   // they have left it again
+    static void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
         forgetMove(c, player, from);
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO profile_moves (uuid, profile, to_uuid, to_profile) VALUES (?, ?, ?, ?)")) {
@@ -918,20 +909,14 @@ public final class Database {
     }
 
     /**
-     * The player is on this profile (again), so what they earn on it stays there. When the database can't be reached
-     * now, this is made up for before anything else is stored.
+     * The player is on this profile (again), so what they earn on it stays there. They may not earn anything on
+     * it before this is done, or an outdated move would take it away.
      */
     public CompletableFuture<Void> forgetMove(UUID player, UUID profile) {
-        worker.execute(() -> backOn.add(new Owner(player, profile, false)));
-        return submit("noting a player's profile", c -> null);
-    }
-
-    private void forgetMoves(Connection c) throws SQLException {
-        for (Iterator<Owner> all = backOn.iterator(); all.hasNext(); ) {
-            Owner back = all.next();
-            forgetMove(c, back.player(), back.profile());
-            all.remove();
-        }
+        return submit("noting a player's profile", c -> {
+            forgetMove(c, player, profile);
+            return null;
+        });
     }
 
     /** Whose something is; {@code lost} when it went with its profile. */

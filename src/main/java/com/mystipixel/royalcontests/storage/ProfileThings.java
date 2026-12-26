@@ -3,6 +3,7 @@ package com.mystipixel.royalcontests.storage;
 import com.mystipixel.royalcommon.profile.ProfileKey;
 import com.mystipixel.royalcommon.profile.ProfileRows;
 import com.mystipixel.royalcommon.storage.Tx;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.PlayerStats;
 
@@ -65,12 +66,31 @@ public final class ProfileThings implements ProfileRows {
     public boolean hasRows(Connection c, ProfileKey key) throws SQLException {
         String player = key.player().toString();
         UUID profile = profile(key);
+        boolean any = anyRows(c, player, profile, key.scope());
+        if (any && profile == null && database.followsOldData()) {
+            lookAgain(c, player);
+        }
+        return any;
+    }
+
+    // The player had nothing from before RoyalSkyblock and the helper noted them down as dealt with, but a contest from
+    // before was stored late. Without that note it is moved like anybody's old things. The helper asks for the rows before
+    // it reads the note.
+    private static void lookAgain(Connection c, String player) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + SkyblockProfiles.TABLE_PREFIX
+                + "_profile_players WHERE player = ? AND profile = ''")) {
+            ps.setString(1, player);
+            ps.executeUpdate();
+        }
+    }
+
+    private static boolean anyRows(Connection c, String player, UUID profile, String scope) throws SQLException {
         return (profile == null ? any(c, "SELECT 1 FROM player_stats WHERE uuid = ? LIMIT 1", player)
-                : any(c, "SELECT 1 FROM profile_stats WHERE uuid = ? AND profile = ? LIMIT 1", player, key.scope()))
+                : any(c, "SELECT 1 FROM profile_stats WHERE uuid = ? AND profile = ? LIMIT 1", player, scope))
                 || any(c, "SELECT 1 FROM pending_rewards WHERE uuid = ? AND COALESCE(profile, '') = ? AND " + STILL_OWED
-                + " LIMIT 1", player, key.scope())
-                || any(c, "SELECT 1 FROM medals WHERE uuid = ? AND profile = ? AND " + ANY_MEDALS, player, key.scope())
-                || any(c, "SELECT 1 FROM medal_purchases WHERE uuid = ? AND profile = ? LIMIT 1", player, key.scope());
+                + " LIMIT 1", player, scope)
+                || any(c, "SELECT 1 FROM medals WHERE uuid = ? AND profile = ? AND " + ANY_MEDALS, player, scope)
+                || any(c, "SELECT 1 FROM medal_purchases WHERE uuid = ? AND profile = ? LIMIT 1", player, scope);
     }
 
     @Override
@@ -99,7 +119,7 @@ public final class ProfileThings implements ProfileRows {
         UUID toPlayer = toKey.player();
         UUID to = profile(toKey);
         Database.forgetMove(c, toPlayer, to);
-        database.rememberMove(c, player, from, toPlayer, to);
+        Database.rememberMove(c, player, from, toPlayer, to);
         boolean theirOwn = player.equals(toPlayer);
 
         // One being claimed right now is put back or settled under its player's name, so it moves along only when that
@@ -141,7 +161,7 @@ public final class ProfileThings implements ProfileRows {
         Connection c = tx.connection();
         UUID player = key.player();
         UUID profile = profile(key);
-        database.rememberMove(c, player, profile, null, null);
+        Database.rememberMove(c, player, profile, null, null);
         List<Integer> lost = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT id FROM pending_rewards WHERE uuid = ? "
                 + "AND COALESCE(profile, '') = ? AND claimed = " + Database.UNCLAIMED + tx.dialect().forUpdate())) {

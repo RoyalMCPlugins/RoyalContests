@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.ToIntFunction;
 import java.util.logging.Logger;
 
@@ -35,8 +36,11 @@ public final class SkyblockProfiles {
         /**
          * The player is on this profile now and it can be used: after a join, a switch, or a move of its things. Null
          * when staff gave them back what was on a profile, after RoyalSkyblock was removed.
+         *
+         * @return done once it is stored that the player is back on it. Until then nothing can be earned or used there;
+         *         when it fails, this is asked again.
          */
-        void arrived(UUID player, UUID profile);
+        CompletableFuture<?> arrived(UUID player, UUID profile);
 
         /** What {@code player} had on {@code from} now belongs to {@code toPlayer} on {@code to}. */
         void moved(UUID player, UUID from, UUID toPlayer, UUID to);
@@ -54,6 +58,11 @@ public final class SkyblockProfiles {
     /** Starts the names of the shared helper's own tables. */
     public static final String TABLE_PREFIX = "royalcontests";
 
+    private static final long TRY_AGAIN_NANOS = 3_000_000_000L;
+
+    // players whose arrival isn't stored yet
+    private final Map<UUID, Arrival> arriving = new ConcurrentHashMap<>();
+    private Changes changes;
     private ProfileScope scope;
 
     /**
@@ -68,11 +77,12 @@ public final class SkyblockProfiles {
 
     void start(ProfileScope.Builder builder, Database database, ToIntFunction<String> bracketRank, String serverId,
                Logger logger, Changes changes) throws SQLException, IOException {
+        this.changes = changes;
         this.scope = builder.perPlayerWord("")
                 .rows(new ProfileThings(database, bracketRank,
                                 () -> scope.skyblock().state() == Skyblock.State.RUNNING, logger),
                         database.transactions(), database.worker(), TABLE_PREFIX, serverId)
-                .listener(new FromScope(changes)).build();
+                .listener(new FromScope()).build();
         scope.start();
         if (used()) {
             database.followOldData();
@@ -93,15 +103,9 @@ public final class SkyblockProfiles {
 
     private final class FromScope implements ProfileListener {
 
-        private final Changes changes;
-
-        FromScope(Changes changes) {
-            this.changes = changes;
-        }
-
         @Override
         public void loaded(ProfileKey key, boolean join) {
-            changes.arrived(key.player(), Database.uuid(key.scope()));
+            arrive(key.player(), Database.uuid(key.scope()));
         }
 
         @Override
@@ -124,6 +128,41 @@ public final class SkyblockProfiles {
         }
     }
 
+    /** An arrival that is being stored, or could not be at {@code failedAt}. */
+    private static final class Arrival {
+        private final UUID profile;
+        private volatile Long failedAt;
+
+        Arrival(UUID profile) {
+            this.profile = profile;
+        }
+    }
+
+    private void arrive(UUID player, UUID profile) {
+        Arrival arrival = new Arrival(profile);
+        arriving.put(player, arrival);
+        changes.arrived(player, profile).whenComplete((done, error) -> {
+            if (error == null) {
+                arriving.remove(player, arrival);
+            } else {
+                arrival.failedAt = System.nanoTime();
+            }
+        });
+    }
+
+    // Asked for only while they play here, so a late answer can't undo what happened to the profile on another server.
+    private boolean stored(UUID player) {
+        Arrival arrival = arriving.get(player);
+        if (arrival == null) {
+            return true;
+        }
+        Long failedAt = arrival.failedAt;
+        if (failedAt != null && System.nanoTime() - failedAt > TRY_AGAIN_NANOS) {
+            arrive(player, arrival.profile);
+        }
+        return !arriving.containsKey(player);
+    }
+
     /** Whether things belong to profiles on this server. False without RoyalSkyblock. */
     public boolean used() {
         return !scope.isPerPlayer();
@@ -132,19 +171,22 @@ public final class SkyblockProfiles {
     /** Why nothing of the player's can be used right now, as a key of messages.yml; null when it can. */
     public String notNow(UUID player) {
         ProfileAnswer answer = scope.now(player);
-        return answer.ready() ? null : answer.reason().passing() ? "profile-loading" : "profile-closed";
+        if (answer.ready()) {
+            return stored(player) ? null : "profile-loading";
+        }
+        return answer.reason().passing() ? "profile-loading" : "profile-closed";
     }
 
     /** The player's active profile; null without RoyalSkyblock, and whenever {@link #notNow} has a reason. */
     public UUID active(UUID player) {
         ProfileAnswer answer = scope.now(player);
-        return answer.ready() ? Database.uuid(answer.key().scope()) : null;
+        return answer.ready() && stored(player) ? Database.uuid(answer.key().scope()) : null;
     }
 
     /** Whether the player uses what belongs to this profile right now; null is what belongs to none. */
     public boolean isOn(UUID player, UUID profile) {
         ProfileAnswer answer = scope.now(player);
-        return answer.ready() && Objects.equals(Database.uuid(answer.key().scope()), profile);
+        return answer.ready() && stored(player) && Objects.equals(Database.uuid(answer.key().scope()), profile);
     }
 
     /** Whether a reward earned on this profile can be handed to the player now. */
