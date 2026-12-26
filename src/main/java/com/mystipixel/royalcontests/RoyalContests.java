@@ -2,6 +2,7 @@ package com.mystipixel.royalcontests;
 
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.util.Startup;
+import com.mystipixel.royalcommon.profile.Skyblock;
 import com.mystipixel.royalcontests.api.RoyalContestsApi;
 import com.mystipixel.royalcontests.command.AdminCommand;
 import com.mystipixel.royalcontests.command.PlayerCommand;
@@ -147,8 +148,8 @@ public final class RoyalContests extends JavaPlugin {
         RoyalContestsApi.provide(contests, medals);
 
         PluginManager plugins = getServer().getPluginManager();
-        if (profiles.used()) {
-            getLogger().info("RoyalSkyblock is used: entries, rewards, medals and records belong to a player's profile.");
+        if (profiles.scope().skyblock().state() == Skyblock.State.RUNNING) {
+            getLogger().info("Hooked RoyalSkyblock: entries, rewards, medals and records belong to a player's profile.");
         }
         plugins.registerEvents(placed, this);
         plugins.registerEvents(harvests, this);
