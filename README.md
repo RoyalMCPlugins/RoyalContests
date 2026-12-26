@@ -142,10 +142,12 @@ There is nothing to set up. Without RoyalSkyblock nothing here applies. With Roy
   which profile a player is on. Contests still run on schedule, and the console says what is wrong.
 
 **Adding RoyalSkyblock to a running server.** Rewards, medals and records from before go to the oldest profile each player
-owns that isn't Ironman, when they next join. A player with nothing but Ironman profiles keeps them waiting until they make
+owns that isn't Ironman, when they next join (with MySQL from five minutes after the first start; until then those players
+can't score or claim). A player with nothing but Ironman profiles keeps them waiting until they make
 another one. `/royalcontests old-data` lists who still has some. A copy of the database (SQLite) or of the changed tables
-(MySQL) is made before the first move. A server that already had RoyalSkyblock does the same with the records it kept per
-player before this update. A contest that was running when the server stopped is ended instead of going on.
+(MySQL; past contests only get their profile filled in and are not copied) is made before the first move. A server that already had RoyalSkyblock does the same with the records it kept per
+player before this update. If a server without RoyalSkyblock used the same MySQL database in the last 30 days, nothing is
+moved by itself: the console says so, and staff move each player's with `/royalcontests old-data <player>`. A contest that was running when the server stopped is ended instead of going on.
 
 **Removing RoyalSkyblock for good.** Everything stays closed until you confirm it with
 `/royalcontests skyblock-removed confirm` and restart. This counts for all Royal plugins of the server. What players had on

@@ -99,7 +99,7 @@ public final class ProfileThings implements ProfileRows {
         UUID toPlayer = toKey.player();
         UUID to = profile(toKey);
         Database.forgetMove(c, toPlayer, to);
-        Database.rememberMove(c, player, from, toPlayer, to);
+        database.rememberMove(c, player, from, toPlayer, to);
         boolean theirOwn = player.equals(toPlayer);
 
         // One being claimed right now is put back or settled under its player's name, so it moves along only when that
@@ -117,7 +117,7 @@ public final class ProfileThings implements ProfileRows {
             database.changeMedals(c, toPlayer, to, medals);
         }
         if (theirOwn) {
-            for (Map.Entry<String, Integer> bought : Database.purchases(c, player, from).entrySet()) {
+            for (Map.Entry<String, Integer> bought : database.lockPurchases(c, player, from).entrySet()) {
                 database.addPurchases(c, player, to, bought.getKey(), bought.getValue());
             }
             for (PlayerStats stats : database.lockStats(c, player, from)) {
@@ -141,7 +141,7 @@ public final class ProfileThings implements ProfileRows {
         Connection c = tx.connection();
         UUID player = key.player();
         UUID profile = profile(key);
-        Database.rememberMove(c, player, profile, null, null);
+        database.rememberMove(c, player, profile, null, null);
         List<Integer> lost = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT id FROM pending_rewards WHERE uuid = ? "
                 + "AND COALESCE(profile, '') = ? AND claimed = " + Database.UNCLAIMED + tx.dialect().forUpdate())) {

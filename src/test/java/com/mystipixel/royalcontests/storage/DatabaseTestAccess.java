@@ -21,4 +21,11 @@ public final class DatabaseTestAccess {
             }
         }).join();
     }
+
+    /** The same on a connection of its own, past the database's queue. */
+    public static void runBeside(Database database, String sql) throws java.sql.SQLException {
+        try (var c = database.connection(); var s = c.createStatement()) {
+            s.execute(sql);
+        }
+    }
 }

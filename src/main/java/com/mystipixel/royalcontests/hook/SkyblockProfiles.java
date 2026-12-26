@@ -51,6 +51,9 @@ public final class SkyblockProfiles {
         void oldThingsMoved(UUID player, boolean here);
     }
 
+    /** Starts the names of the shared helper's own tables. */
+    public static final String TABLE_PREFIX = "royalcontests";
+
     private ProfileScope scope;
 
     /**
@@ -68,7 +71,7 @@ public final class SkyblockProfiles {
         this.scope = builder.perPlayerWord("")
                 .rows(new ProfileThings(database, bracketRank,
                                 () -> scope.skyblock().state() == Skyblock.State.RUNNING, logger),
-                        database.transactions(), database.worker(), "royalcontests", serverId)
+                        database.transactions(), database.worker(), TABLE_PREFIX, serverId)
                 .listener(new FromScope(changes)).build();
         scope.start();
         if (used()) {

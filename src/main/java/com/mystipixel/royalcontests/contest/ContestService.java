@@ -232,7 +232,7 @@ public final class ContestService implements Listener {
         state = State.RUNNING;
         String name = com.mystipixel.royalcontests.config.Text.strip(cutOff.event().displayName());
         // entries made without profiles can't be continued on one, nor the other way round
-        boolean otherKind = saved.entries().stream().anyMatch(entry -> (entry.profile() != null) != profiles.used());
+        boolean otherKind = saved.entries().stream().anyMatch(entry -> otherKind(entry.profile()));
         if (cutOff.endAt() > now && !otherKind) {
             lastSave = now;
             plugin.getLogger().info("Resumed " + name + ", cut off when the server stopped, with "
@@ -244,6 +244,10 @@ public final class ContestService implements Listener {
                 + " or removed since, so nobody could go on with their entry; " : "its time is over; ")
                 + (payOut ? "paying it out." : "dropping it (contest.on-shutdown: cancel)."));
         finish(payOut, false);
+    }
+
+    private boolean otherKind(UUID enteredOn) {
+        return (enteredOn != null) != profiles.used();
     }
 
     private long longestCountdown() {
@@ -769,6 +773,11 @@ public final class ContestService implements Listener {
         state = State.RUNNING;
         plugin.getLogger().info("Joined " + com.mystipixel.royalcontests.config.Text.strip(joined.event().displayName())
                 + ", under way on the servers this one shares contests with, with " + joined.participantCount() + " entries.");
+        if (view.scores().stream().anyMatch(score -> otherKind(score.profile()))) {
+            plugin.getLogger().info("RoyalSkyblock was added or removed since it began, so nobody could go on with their entry;"
+                    + " ending it.");
+            asked(shared.store().stop(joined.id()));
+        }
     }
 
     // time is up: nothing more counts here, and the results come once every server has sent its scores

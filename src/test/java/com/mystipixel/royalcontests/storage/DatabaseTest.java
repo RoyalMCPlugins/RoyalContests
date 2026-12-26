@@ -529,10 +529,7 @@ class DatabaseTest {
         assertEquals(3, database.pending(player).join().stream().filter(r -> r.profile() == null).count());
     }
 
-    // needs ROYALCONTESTS_TEST_MYSQL: SQLite writes one after the other anyway
-    @Test
-    void aResultStoredWhileAnotherServerMovesTheProfileIsNeverLeftBehind() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(database.isMysql());
+    private Database anotherServer() throws Exception {
         YamlConfiguration storage = new YamlConfiguration();
         storage.set("type", "mysql");
         String[] address = System.getenv("ROYALCONTESTS_TEST_MYSQL").split(":");
@@ -543,6 +540,45 @@ class DatabaseTest {
         storage.set("mysql.password", "");
         Database other = new Database(plugin(dir.toFile()));
         other.open(storage);
+        return other;
+    }
+
+    // needs ROYALCONTESTS_TEST_MYSQL
+    @Test
+    void twoServersStoreNewPlayersWithoutGettingInEachOthersWay() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(database.isMysql());
+        Database other = anotherServer();
+        try {
+            for (int round = 0; round < 60; round++) {
+                List<java.util.concurrent.CompletableFuture<?>> stored = new java.util.ArrayList<>();
+                for (Database server : List.of(database, other)) {
+                    List<Database.Placing> contest = new java.util.ArrayList<>();
+                    for (int i = 0; i < 40; i++) {
+                        contest.add(scored("a@1", UUID.randomUUID(), 10, "gold", null));
+                    }
+                    // one try, as while a server stops
+                    stored.add(server.record(contest, RANK, false, false));
+                }
+                stored.forEach(java.util.concurrent.CompletableFuture::join);
+            }
+            assertEquals(4_800, count("player_stats"));
+        } finally {
+            other.close();
+        }
+    }
+
+    private int count(String table) throws Exception {
+        try (var c = database.connection(); var s = c.createStatement(); var rs = s.executeQuery("SELECT COUNT(*) FROM " + table)) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    // needs ROYALCONTESTS_TEST_MYSQL: SQLite writes one after the other anyway
+    @Test
+    void aResultStoredWhileAnotherServerMovesTheProfileIsNeverLeftBehind() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(database.isMysql());
+        Database other = anotherServer();
         try {
             for (int round = 0; round < 150; round++) {
                 UUID who = UUID.randomUUID();

@@ -2,6 +2,7 @@ package com.mystipixel.royalcontests.storage;
 
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.TxRunner;
+import com.mystipixel.royalcontests.hook.SkyblockProfiles;
 import com.mystipixel.royalcontests.medal.Medals;
 import com.mystipixel.royalcontests.storage.Records.Leader;
 import com.mystipixel.royalcontests.storage.Records.PendingReward;
@@ -19,6 +20,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +30,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -91,6 +95,8 @@ public final class Database {
     private boolean mysql;
     // with RoyalSkyblock: what still names no profile goes where the player's things from before it went
     private volatile boolean followOldData;
+    // profiles players are back on, until the database has forgotten that their things went elsewhere; worker only
+    private final Set<Owner> backOn = new LinkedHashSet<>();
 
     public Database(Plugin plugin) {
         this.plugin = plugin;
@@ -295,6 +301,7 @@ public final class Database {
     <T> CompletableFuture<T> quietly(Query<T> query) {
         return CompletableFuture.supplyAsync(() -> {
             try (Connection connection = pool.getConnection()) {
+                forgetMoves(connection);
                 return query.run(connection);
             } catch (SQLException failed) {
                 throw new IllegalStateException(failed.getMessage(), failed);
@@ -305,6 +312,7 @@ public final class Database {
     <T> CompletableFuture<T> submit(String what, Query<T> query) {
         return CompletableFuture.supplyAsync(() -> {
             try (Connection connection = pool.getConnection()) {
+                forgetMoves(connection);
                 return query.run(connection);
             } catch (SQLException failed) {
                 logger.log(Level.SEVERE, "Database: " + what + " failed", failed);
@@ -361,6 +369,7 @@ public final class Database {
                 }
             }
             try (Connection c = pool.getConnection()) {
+                forgetMoves(c);
                 // a commit whose reply was lost looks like a failure; never write a contest twice
                 if ((maybeSaved || attempt > 0) && alreadyRecorded(c, placings)) {
                     logger.info("Contest " + placings.get(0).result().contestId()
@@ -421,9 +430,11 @@ public final class Database {
                 return transactionOnce(c, work);
             } catch (SQLException failed) {
                 // MySQL undid it in favour of another server's; it is meant to be run again
-                if (attempt == 3 || !DEADLOCK.equals(failed.getSQLState()) && failed.getErrorCode() != CHANGED_SINCE_READ) {
+                if (attempt == 4 || !DEADLOCK.equals(failed.getSQLState()) && failed.getErrorCode() != CHANGED_SINCE_READ) {
                     throw failed;
                 }
+                // not in step with the server it lost to
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(ThreadLocalRandom.current().nextLong(5, 40L * attempt)));
             }
         }
     }
@@ -480,7 +491,20 @@ public final class Database {
         boolean newBest = !now.lost() && addStats(c, result.player(), profile, new PlayerStats(result.player(), result.crop(),
                 result.score(), result.score(), 1, result.bracket() == null ? "NONE" : result.bracket()), bracketRank);
         int rewardId = reward == null ? -1 : insertReward(c, reward);
+        if (followOldData && result.profile() == null && profile == null) {
+            lookAgain(c, result.player());
+        }
         return new Recorded(newBest, rewardId);
+    }
+
+    // The player had nothing from before RoyalSkyblock, and was noted down as dealt with. Now they have: a contest from
+    // before was stored late. Without the note it is moved like anybody's old things when they next join.
+    private static void lookAgain(Connection c, UUID player) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + SkyblockProfiles.TABLE_PREFIX
+                + "_profile_players WHERE player = ? AND profile = ''")) {
+            ps.setString(1, player.toString());
+            ps.executeUpdate();
+        }
     }
 
     /** Fold more into a player's record for a crop. True when it holds a new personal best. */
@@ -514,8 +538,12 @@ public final class Database {
         return more.personalBest() > old.personalBest();
     }
 
-    // locked, or another server could move the row to another profile before it is written back
+    // Locked, or another server could move the row to another profile before it is written back. Not when there is none
+    // without a profile: two servers storing new players would only be in each other's way.
     private PlayerStats readStats(Connection c, UUID player, UUID profile, String crop) throws SQLException {
+        if (mysql && profile == null && readStats(c, player, null, " AND crop = ?", crop).isEmpty()) {
+            return new PlayerStats(player, crop, 0, 0, 0, "NONE");
+        }
         for (PlayerStats stats : readStats(c, player, profile, " AND crop = ?" + lock(), crop)) {
             return stats;
         }
@@ -811,12 +839,17 @@ public final class Database {
 
     /** How often a player has bought each shop item on this profile. */
     public CompletableFuture<Map<String, Integer>> purchases(UUID player, UUID profile) {
-        return submit("loading medal shop purchases", c -> purchases(c, player, profile));
+        return submit("loading medal shop purchases", c -> purchases(c, player, profile, ""));
     }
 
-    static Map<String, Integer> purchases(Connection c, UUID player, UUID profile) throws SQLException {
+    /** The same, locked. */
+    Map<String, Integer> lockPurchases(Connection c, UUID player, UUID profile) throws SQLException {
+        return purchases(c, player, profile, lock());
+    }
+
+    private static Map<String, Integer> purchases(Connection c, UUID player, UUID profile, String lock) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT item, bought FROM medal_purchases WHERE uuid = ? AND profile = ?")) {
+                "SELECT item, bought FROM medal_purchases WHERE uuid = ? AND profile = ?" + lock)) {
             ps.setString(1, player.toString());
             ps.setString(2, key(profile));
             Map<String, Integer> out = new HashMap<>();
@@ -863,7 +896,8 @@ public final class Database {
      * that was running, a claim that is put back, a stuck reward staff restore. The things of {@code from} are lost
      * when {@code toPlayer} is null; a null profile is none.
      */
-    static void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
+    void rememberMove(Connection c, UUID player, UUID from, UUID toPlayer, UUID to) throws SQLException {
+        backOn.remove(new Owner(player, from, false));   // they have left it again
         forgetMove(c, player, from);
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO profile_moves (uuid, profile, to_uuid, to_profile) VALUES (?, ?, ?, ?)")) {
@@ -883,12 +917,21 @@ public final class Database {
         }
     }
 
-    /** The player is on this profile (again), so what they earn on it stays there. */
+    /**
+     * The player is on this profile (again), so what they earn on it stays there. When the database can't be reached
+     * now, this is made up for before anything else is stored.
+     */
     public CompletableFuture<Void> forgetMove(UUID player, UUID profile) {
-        return submit("noting a player's profile", c -> {
-            forgetMove(c, player, profile);
-            return null;
-        });
+        worker.execute(() -> backOn.add(new Owner(player, profile, false)));
+        return submit("noting a player's profile", c -> null);
+    }
+
+    private void forgetMoves(Connection c) throws SQLException {
+        for (Iterator<Owner> all = backOn.iterator(); all.hasNext(); ) {
+            Owner back = all.next();
+            forgetMove(c, back.player(), back.profile());
+            all.remove();
+        }
     }
 
     /** Whose something is; {@code lost} when it went with its profile. */
@@ -939,7 +982,7 @@ public final class Database {
             return;
         }
         try (PreparedStatement ps = c.prepareStatement(
-                "UPDATE pending_rewards SET uuid = ?, profile = ?, claimed = ? WHERE id = ?")) {
+                "UPDATE pending_rewards SET uuid = ?, profile = ?, claimed = ? WHERE id = ? AND claimed = " + UNCLAIMED)) {
             ps.setString(1, now.player().toString());
             ps.setString(2, now.profile() == null ? null : now.profile().toString());
             ps.setInt(3, now.lost() ? LOST : UNCLAIMED);
@@ -964,6 +1007,9 @@ public final class Database {
         Owner now = ownerNow(c, player, profile);
         if (!now.lost()) {
             changeMedals(c, now.player(), now.profile(), medals);
+        } else {
+            logger.info("Contest medals of " + player + " went with their profile " + now.profile() + ": " + medals.gold()
+                    + " gold, " + medals.silver() + " silver, " + medals.bronze() + " bronze.");
         }
     }
 
@@ -1044,7 +1090,7 @@ public final class Database {
         submit("putting back rewards", c -> {
             for (Map.Entry<Integer, UUID> claim : claims.entrySet()) {
                 if (taken.test(claim.getKey())) {
-                    unclaim(c, claim.getKey(), claim.getValue());
+                    transaction(c, () -> unclaim(c, claim.getKey(), claim.getValue()));
                 }
             }
             return null;
@@ -1054,10 +1100,13 @@ public final class Database {
     /** Give medals back in one task. {@code owed} is asked on the worker, after what is already queued. */
     public void refund(Supplier<List<MedalChange>> owed) {
         submit("giving medals back", c -> {
-            for (MedalChange change : owed.get()) {
-                addMedals(c, change.player(), change.profile(), change.by());
-            }
-            return null;
+            List<MedalChange> changes = owed.get();
+            return transaction(c, () -> {
+                for (MedalChange change : changes) {
+                    addMedals(c, change.player(), change.profile(), change.by());
+                }
+                return null;
+            });
         });
     }
 

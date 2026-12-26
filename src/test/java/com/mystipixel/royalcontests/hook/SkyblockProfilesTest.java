@@ -327,4 +327,50 @@ class SkyblockProfilesTest {
             assertEquals(0, contests(mate, coop), "their record is not the mate's");
         }
     }
+
+    @Test
+    void whatIsEarnedAfterComingBackStaysThoughTheDatabaseWasAway() throws Exception {
+        PretendSkyblock skyblock = boot(new PretendSkyblock());
+        UUID coop = skyblock.create(mate, "normal");
+        UUID solo = skyblock.create(player, "normal");
+        skyblock.addMember(coop, player);
+        skyblock.join(player, coop);
+        settle(skyblock);
+        skyblock.kick(coop, player, solo);
+        settle(skyblock);
+        DatabaseTestAccess.run(database, "ALTER TABLE profile_moves RENAME TO moves_away");
+        skyblock.addMember(coop, player);
+        assertTrue(skyblock.switchTo(player, coop));
+        settle(skyblock);
+        // through the pool, as everything of the plugin's fails now
+        DatabaseTestAccess.runBeside(database, "ALTER TABLE moves_away RENAME TO profile_moves");
+        earn(player, coop);
+        assertEquals(List.of(coop), rewards(player));
+        assertEquals(1, contests(player, coop));
+
+        // left once more: now it does go along
+        skyblock.kick(coop, player, solo);
+        settle(skyblock);
+        earn(player, coop);
+        assertEquals(List.of(solo, solo), rewards(player));
+    }
+
+    @Test
+    void aContestFromBeforeThatIsStoredLateIsMovedToo() throws Exception {
+        PretendSkyblock skyblock = boot(new PretendSkyblock());
+        UUID main = skyblock.create(player, "normal");
+        skyblock.join(player, main);
+        settle(skyblock);
+        earn(player, null);
+        UUID other = skyblock.create(mate, "normal");
+        earn(mate, null);
+        boot(skyblock);
+        skyblock.quit(player);
+        skyblock.join(player, main);
+        skyblock.join(mate, other);
+        settle(skyblock);
+        assertEquals(List.of(main), rewards(player));
+        assertEquals(1, contests(player, main));
+        assertEquals(List.of(other), rewards(mate), "still moved by itself");
+    }
 }
