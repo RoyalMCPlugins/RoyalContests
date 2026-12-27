@@ -13,7 +13,8 @@ import java.util.concurrent.CompletableFuture;
 /**
  * What other plugins can ask RoyalContests. Every method answers "nothing" while RoyalContests is not enabled.
  *
- * <p>Medals belong to a player, or with RoyalSkyblock to the profile the player is on.
+ * <p>Medals belong to a player, or with RoyalSkyblock to the profile the player is on. While that profile is loading
+ * the player has none, and none can be taken or given.
  */
 public final class RoyalContestsApi {
 
@@ -49,10 +50,23 @@ public final class RoyalContestsApi {
 
     /** The player's best score in the running contest; 0 when they are not in it. Main thread. */
     public static long score(UUID player) {
+        Participant entry = bestEntry(player);
+        return entry == null ? 0 : entry.score();
+    }
+
+    /**
+     * The RoyalSkyblock profile the player competes on in the running contest, which may not be the one they are on
+     * now. Null when they are not in it, and without RoyalSkyblock. Main thread.
+     */
+    public static UUID profile(UUID player) {
+        Participant entry = bestEntry(player);
+        return entry == null ? null : entry.profile();
+    }
+
+    private static Participant bestEntry(UUID player) {
         ContestService service = contests;
         Contest contest = service == null || !isRunning() ? null : service.contest();
-        Participant entry = contest == null ? null : contest.bestOf(player);
-        return entry == null ? 0 : entry.score();
+        return contest == null ? null : contest.bestOf(player);
     }
 
     /**

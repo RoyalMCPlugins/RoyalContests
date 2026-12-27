@@ -101,12 +101,8 @@ now in that bracket, so it moves as others score.
 
 **History.** `/contests history` lists a player's latest results. `history.keep-days` drops old ones.
 
-**RoyalSkyblock profiles.** A reward belongs to the profile it was earned on and can only be claimed there;
-`/contests` lists the others with the profile to switch to. A player competes on one profile per contest:
-farming on another doesn't add to the score. When a coop member leaves, their rewards follow the coop's
-rules: they move to the profile that is paid out, or to the member who claims the forfeit. That also holds for a contest still running at that moment. A deleted
-profile takes its unclaimed rewards along; `/royalcontests rewards restore <id>` gives one back (the
-console names the ids). Rewards from before profiles were stored can be claimed on any profile.
+**RoyalSkyblock.** Without it every player has one set of rewards, medals and records. With it, everything goes by the
+profile a player is on; see [With RoyalSkyblock](#with-royalskyblock).
 
 **RoyalMayors.** Three perks of a sitting mayor change contests. Without RoyalMayors, or without such a perk,
 nothing changes, and they never make anything less (values run from 1 to 10):
@@ -121,13 +117,43 @@ A contest keeps the medals and brackets that applied when it was announced. The 
 current mayor.
 
 **EconGuard.** Optional. When [EconGuard](https://github.com/RoyalMCPlugins/EconGuard) and a Vault economy are
-installed, the coins a claimed reward pays are reported to it as income: `contests/reward` for brackets and
+installed, the coins a claimed reward pays are reported to it as income, with the player's RoyalSkyblock profile: `contests/reward` for brackets and
 `contests/medal-shop` for medal shop purchases. The amount is what the player's Vault balance gained while the
 reward's commands ran, so nothing has to be configured. Items, other currencies and commands that pay later are
 not reported. Without EconGuard nothing changes.
 
 **Crashes.** The running contest is saved to `running-contest.yml` every 30 seconds. After a crash it
 carries on with those scores, or is paid out (or dropped, per `contest.on-shutdown`) if its time is over.
+
+## With RoyalSkyblock
+
+There is nothing to set up. Without RoyalSkyblock nothing here applies. With RoyalSkyblock 2026.52.2 or newer:
+
+- Rewards, medals, shop limits, personal bests and past contests belong to the profile they were earned on. A reward can
+  only be claimed there; `/contests` lists the others with the profile to switch to.
+- A player competes on one profile per contest: farming on another doesn't add to the score.
+- The all-time leaderboards show each player once, with the best of their profiles.
+- When a coop member leaves, their rewards and medals follow the coop's rules: they move to the profile that is paid out,
+  or to the member who claims the forfeit. Their records go along to their own profile, never to another player. That also
+  holds for a contest still running at that moment.
+- A deleted profile takes its unclaimed rewards, medals and records along. `/royalcontests rewards restore <id>` gives a reward
+  back, on whichever profile the player is; the console names the ids.
+- **While RoyalSkyblock is switched off, missing or too old, scores, rewards and medals are closed.** Nobody can tell then
+  which profile a player is on. Contests still run on schedule, and the console says what is wrong.
+
+**Adding RoyalSkyblock to a running server.** Rewards, medals and records from before go to the oldest profile each player
+owns that isn't Ironman, when they next join (with MySQL from five minutes after the first start; until then those players
+can't score or claim). A player with nothing but Ironman profiles keeps them waiting until they make
+another one. `/royalcontests old-data` lists who still has some. A copy of the database (SQLite) or of the changed tables
+(MySQL; past contests only get their profile filled in and are not copied) is made before the first move. A server that already had RoyalSkyblock does the same with the records it kept per
+player before this update. If a server without RoyalSkyblock used the same MySQL database in the last 30 days, nothing is
+moved by itself: the console says so, and staff move each player's with `/royalcontests old-data <player>`. A contest that was running when the server stopped is ended instead of going on.
+
+**Removing RoyalSkyblock for good.** Everything stays closed until you confirm it with
+`/royalcontests skyblock-removed confirm` and restart. This counts for all Royal plugins of the server. What players had on
+profiles stays stored and hidden; `/royalcontests hand-back <player> <profile>` gives it back.
+
+Servers that share a MySQL database have to be stopped and updated together.
 
 ## One contest on several servers
 
@@ -173,6 +199,9 @@ stay. Run `/royalcontests stop` first: a contest still open then waits, unpaid, 
 | `/royalcontests medals <player> [give\|take <medal> <amount>]` | admin | see or change an online player's medals |
 | `/royalcontests rewards list <player>` / `reissue <id>` | admin | a player's last ten rewards; give a claimed one once more |
 | `/royalcontests rewards stuck` / `restore <id>` / `paid <id>` | admin | settle rewards a crash cut off mid-claim |
+| `/royalcontests old-data [player]` | admin | who still has things from before RoyalSkyblock; with a name, move theirs to a profile |
+| `/royalcontests skyblock-removed [confirm]` | admin | RoyalSkyblock was removed for good (see [With RoyalSkyblock](#with-royalskyblock)) |
+| `/royalcontests hand-back <player> [profile]` | admin | after that, give a player what they had on a profile |
 
 `/jacobscontest` and `/jc` still work as aliases.
 
@@ -191,8 +220,8 @@ In `com.mystipixel.royalcontests.api`; use everything on the main thread.
 
 - `ContestStartEvent`: a contest began.
 - `ContestScoreEvent`: a player is about to score. Cancel it, or change the points for a booster.
-- `ContestEndEvent`: a contest ended, with every player's score, place and bracket.
-- `RoyalContestsApi`: `isRunning()`, `runningCrops()`, `score(uuid)`, `medals(uuid, "gold")`, and
+- `ContestEndEvent`: a contest ended, with every player's score, place, bracket and RoyalSkyblock profile.
+- `RoyalContestsApi`: `isRunning()`, `runningCrops()`, `score(uuid)`, `profile(uuid)` (the one they compete on), `medals(uuid, "gold")`, and
   `takeMedals` / `giveMedals(uuid, gold, silver, bronze)`, whose future says whether it was done.
 
 With `network.shared-contests` the start and end events fire on every server, with the same contest id and results.

@@ -184,7 +184,19 @@ public final class Menus {
                 "%at%", when(next.startAt()));
     }
 
+    // tells the player when their profile can't be used now
+    private boolean closedNow(Player player) {
+        String notNow = profiles.notNow(player.getUniqueId());
+        if (notNow != null) {
+            lang.send(player, notNow);
+        }
+        return notNow != null;
+    }
+
     public void openClaim(Player player) {
+        if (closedNow(player)) {
+            return;
+        }
         loadClaim(player, (list, names) -> showClaim(player, list, names));
     }
 
@@ -195,6 +207,10 @@ public final class Menus {
             if (plugin.isEnabled()) {
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     List<PendingReward> sorted = new ArrayList<>(list);
+                    if (!profiles.used()) {
+                        // from when there was RoyalSkyblock: there is no profile to switch to
+                        sorted.removeIf(reward -> !rewards.canClaimNow(player, reward));
+                    }
                     sorted.sort(Comparator.comparing(reward -> !rewards.canClaimNow(player, reward)));
                     then.accept(sorted, names);
                 });
@@ -259,6 +275,9 @@ public final class Menus {
             lang.send(player, "shop-closed");
             return;
         }
+        if (closedNow(player)) {
+            return;
+        }
         UUID id = player.getUniqueId();
         rewards.database().purchases(id, profiles.active(id)).thenAccept(bought -> {
             if (plugin.isEnabled()) {
@@ -293,6 +312,9 @@ public final class Menus {
     }
 
     public void openStats(Player player) {
+        if (closedNow(player)) {
+            return;
+        }
         Menu menu = menu("stats", 4);
         int slot = 0;
         for (CropType crop : crops.all()) {
@@ -312,9 +334,13 @@ public final class Menus {
         finish(menu, player);
     }
 
-    /** The player's latest results. */
+    /** The player's latest results on the profile they are on. */
     public void openHistory(Player player) {
-        rewards.database().history(player.getUniqueId(), 45).thenAccept(results -> {
+        if (closedNow(player)) {
+            return;
+        }
+        UUID id = player.getUniqueId();
+        rewards.database().history(id, profiles.active(id), 45).thenAccept(results -> {
             if (plugin.isEnabled()) {
                 Bukkit.getScheduler().runTask(plugin, () -> showHistory(player, results));
             }

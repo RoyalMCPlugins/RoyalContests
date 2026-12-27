@@ -1,5 +1,6 @@
 package com.mystipixel.royalcontests.command;
 
+import com.mystipixel.royalcommon.profile.ProfileScope;
 import com.mystipixel.royalcontests.RoyalContests;
 import com.mystipixel.royalcontests.config.Durations;
 import com.mystipixel.royalcontests.config.Lang;
@@ -48,6 +49,9 @@ import java.util.function.Supplier;
  *   rewards reissue <id>  give a claimed one once more
  *   rewards stuck         rewards a crash cut off mid-claim
  *   rewards restore|paid <id>  settle one: claimable again, or marked as given
+ *   old-data [player]     who has things from before RoyalSkyblock; move theirs to a profile
+ *   skyblock-removed      RoyalSkyblock was removed for good
+ *   hand-back <player> [profile]  after that, give a profile's things to its player
  * </pre>
  */
 public final class AdminCommand implements TabExecutor {
@@ -60,11 +64,12 @@ public final class AdminCommand implements TabExecutor {
     private final CropRegistry crops;
     private final Database database;
     private final MedalService medals;
+    private final ProfileCommands profiles;
     private final Plugin plugin;
     private final Supplier<RoyalContests.Reloaded> reload;
 
     public AdminCommand(Lang lang, ContestService contests, EventRegistry events, CropRegistry crops,
-                        Database database, MedalService medals, Plugin plugin, Supplier<RoyalContests.Reloaded> reload) {
+                        Database database, MedalService medals, ProfileScope scope, Plugin plugin, Supplier<RoyalContests.Reloaded> reload) {
         this.lang = lang;
         this.medals = medals;
         this.plugin = plugin;
@@ -73,6 +78,7 @@ public final class AdminCommand implements TabExecutor {
         this.events = events;
         this.crops = crops;
         this.reload = reload;
+        this.profiles = new ProfileCommands(scope, database, lang, plugin.getLogger(), this::onMain);
     }
 
     @Override
@@ -91,6 +97,7 @@ public final class AdminCommand implements TabExecutor {
             case "disqualify" -> disqualify(sender, args);
             case "score" -> score(sender, args);
             case "medals" -> medals(sender, args);
+            case "old-data", "skyblock-removed", "hand-back" -> profiles.run(sender, args);
             case "reload" -> {
                 RoyalContests.Reloaded done = reload.get();
                 if (done.broken().isEmpty()) {
@@ -382,9 +389,10 @@ public final class AdminCommand implements TabExecutor {
         if (args.length <= 1) {
             options.addAll(List.of("start", "stop", "cancel", "status", "calendar", "reload", "rewards", "skip", "disqualify", "score",
                     "medals"));
+            options.addAll(ProfileCommands.NAMES);
         } else if (args[0].equalsIgnoreCase("rewards") && args.length == 2) {
             options.addAll(List.of("list", "stuck", "restore", "paid", "reissue"));
-        } else if (args.length == 2 && List.of("disqualify", "score", "medals").contains(args[0].toLowerCase(Locale.ROOT))
+        } else if (args.length == 2 && List.of("disqualify", "score", "medals", "old-data", "hand-back").contains(args[0].toLowerCase(Locale.ROOT))
                 || args.length == 3 && args[0].equalsIgnoreCase("rewards") && args[1].equalsIgnoreCase("list")) {
             Bukkit.getOnlinePlayers().forEach(player -> options.add(player.getName()));
         } else if (args[0].equalsIgnoreCase("score")) {

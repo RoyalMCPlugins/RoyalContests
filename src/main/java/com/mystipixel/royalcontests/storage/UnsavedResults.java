@@ -53,6 +53,7 @@ public final class UnsavedResults {
             row.set("total", r.total());
             row.set("bracket", r.bracket());
             row.set("finished-at", r.finishedAt());
+            row.set("profile", r.profile() == null ? null : r.profile().toString());
             PendingReward reward = placings.get(i).reward();
             if (reward != null) {
                 ConfigurationSection w = row.createSection("reward");
@@ -118,14 +119,16 @@ public final class UnsavedResults {
             UUID player = UUID.fromString(row.getString("uuid", ""));
             Result result = new Result(row.getString("contest-id"), row.getString("event"), row.getString("crop"),
                     player, row.getString("name"), row.getLong("score"), row.getInt("position"),
-                    row.getInt("total"), row.getString("bracket"), row.getLong("finished-at"));
+                    row.getInt("total"), row.getString("bracket"), row.getLong("finished-at"),
+                    // files of 2026.52.1 and older have it only beside the reward
+                    Database.uuid(row.getString("profile", row.getString("reward.profile"))));
             ConfigurationSection w = row.getConfigurationSection("reward");
             PendingReward reward = w == null ? null : new PendingReward(-1, player, result.playerName(),
                     w.getString("event-name", result.event()), result.crop(), result.score(),
                     w.getLong("personal-best", result.score()), result.bracket(),
                     w.getString("bracket-display", result.bracket()), result.position(), result.total(),
                     w.getStringList("actions"), w.getLong("timestamp", result.finishedAt()),
-                    w.getString("profile") == null ? null : UUID.fromString(w.getString("profile")));
+                    Database.uuid(w.getString("profile")));
             out.add(new Database.Placing(result, reward));
         }
         return out;

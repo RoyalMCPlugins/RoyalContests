@@ -41,13 +41,13 @@ public record Results(String contestId, ContestEvent event, List<String> crops, 
 
     private RewardService.Placing placing(Scored entry, int position, int total, Bracket bracket, long finishedAt) {
         return new RewardService.Placing(new Result(contestId, event.id(), entry.crop(), entry.player(), entry.name(),
-                entry.score(), position, total, bracket == null ? null : bracket.id(), finishedAt),
-                event.displayName(), bracket, cropName(entry.crop()), entry.profile());
+                entry.score(), position, total, bracket == null ? null : bracket.id(), finishedAt, entry.profile()),
+                event.displayName(), bracket, cropName(entry.crop()));
     }
 
     /** A placing as another server stored it. */
-    RewardService.Placing placing(Result result, UUID profile) {
-        return new RewardService.Placing(result, event.displayName(), bracket(result.bracket()), cropName(result.crop()), profile);
+    RewardService.Placing placing(Result result) {
+        return new RewardService.Placing(result, event.displayName(), bracket(result.bracket()), cropName(result.crop()));
     }
 
     private Bracket bracket(String id) {

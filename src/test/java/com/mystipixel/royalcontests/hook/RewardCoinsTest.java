@@ -22,14 +22,14 @@ class RewardCoinsTest {
 
     private RewardCoins coins(boolean econGuard) {
         return new RewardCoins(() -> econGuard, p -> balance,
-                (p, action, amount, after, item, note) -> reported.add(action + " " + amount + " " + after + " " + item), Logger.getAnonymousLogger());
+                (p, action, amount, after, item, note, profile) -> reported.add(action + " " + amount + " " + after + " " + item), Logger.getAnonymousLogger());
     }
 
     private void reward(RewardCoins coins, double from, double to) {
         balance = from;
         double before = coins.before(player);
         balance = to;
-        coins.paid(player, before, "reward", "x", null);
+        coins.paid(player, before, "reward", "x", null, null);
     }
 
     @Test
@@ -49,8 +49,8 @@ class RewardCoinsTest {
     void withoutEconGuardTheBalanceIsNeverRead() {
         RewardCoins coins = new RewardCoins(() -> false, p -> {
             throw new AssertionError("read the balance");
-        }, (p, action, amount, after, item, note) -> reported.add(action), Logger.getAnonymousLogger());
-        coins.paid(player, coins.before(player), "reward", null, null);
+        }, (p, action, amount, after, item, note, profile) -> reported.add(action), Logger.getAnonymousLogger());
+        coins.paid(player, coins.before(player), "reward", null, null, null);
         assertFalse(coins.active());
         assertTrue(reported.isEmpty());
     }
@@ -73,9 +73,9 @@ class RewardCoinsTest {
     void anEconomyThatFailsDoesNotReachTheReward() {
         RewardCoins coins = new RewardCoins(() -> true, p -> {
             throw new IllegalStateException("economy down");
-        }, (p, action, amount, after, item, note) -> reported.add(action), Logger.getAnonymousLogger());
-        coins.paid(player, coins.before(player), "reward", null, null);
-        coins.paid(player, 10, "reward", null, null);
+        }, (p, action, amount, after, item, note, profile) -> reported.add(action), Logger.getAnonymousLogger());
+        coins.paid(player, coins.before(player), "reward", null, null, null);
+        coins.paid(player, 10, "reward", null, null, null);
         assertTrue(reported.isEmpty());
     }
 }

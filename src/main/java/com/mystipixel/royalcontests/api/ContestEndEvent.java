@@ -20,9 +20,15 @@ public final class ContestEndEvent extends Event {
      * @param position 1 is best; 0 for a player below the minimum score
      * @param ranked   players in this crop's ranking
      * @param bracket  bracket id from brackets.yml, or null
+     * @param profile  the RoyalSkyblock profile they competed on; null without RoyalSkyblock
      */
     public record Placement(UUID player, String playerName, String crop, long score, int position, int ranked,
-                            String bracket) {
+                            String bracket, UUID profile) {
+
+        public Placement(UUID player, String playerName, String crop, long score, int position, int ranked,
+                         String bracket) {
+            this(player, playerName, crop, score, position, ranked, bracket, null);
+        }
     }
 
     private static final HandlerList HANDLERS = new HandlerList();
