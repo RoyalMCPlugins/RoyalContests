@@ -134,16 +134,17 @@ There is nothing to set up. Without RoyalSkyblock nothing here applies. With Roy
 - A player competes on one profile per contest: farming on another doesn't add to the score.
 - The all-time leaderboards show each player once, with the best of their profiles.
 - When a coop member leaves, their rewards and medals follow the coop's rules: they move to the profile that is paid out,
-  or to the member who claims the forfeit. Their records go along to their own profile, never to another player. That also
-  holds for a contest still running at that moment.
+  or to the member who claims the forfeit. Their records go along when their things move to their own profile, and that
+  also holds for a contest still running at that moment. With `settlement: forfeit` in RoyalSkyblock the records don't go
+  along, and nobody else gets them.
 - A deleted profile takes its unclaimed rewards, medals and records along. `/royalcontests rewards restore <id>` gives a reward
   back, on whichever profile the player is; the console names the ids.
 - **While RoyalSkyblock is switched off, missing or too old, scores, rewards and medals are closed.** Nobody can tell then
   which profile a player is on. Contests still run on schedule, and the console says what is wrong.
 
 **Adding RoyalSkyblock to a running server.** Rewards, medals and records from before go to the oldest profile each player
-owns that isn't Ironman, when they next join (with MySQL from five minutes after the first start; until then those players
-can't score or claim). A player with nothing but Ironman profiles keeps them waiting until they make
+owns that isn't Ironman, when they next join (with MySQL not in the first five minutes after RoyalContests first uses the
+database with this version or a newer one; until then those players can't score or claim). A player with nothing but Ironman profiles keeps them waiting until they make
 another one. `/royalcontests old-data` lists who still has some. A copy of the database (SQLite) or of the changed tables
 (MySQL; past contests only get their profile filled in and are not copied) is made before the first move. A server that already had RoyalSkyblock does the same with the records it kept per
 player before this update. If a server without RoyalSkyblock used the same MySQL database in the last 30 days, nothing is
@@ -151,7 +152,8 @@ moved by itself: the console says so, and staff move each player's with `/royalc
 
 **Removing RoyalSkyblock for good.** Everything stays closed until you confirm it with
 `/royalcontests skyblock-removed confirm` and restart. This counts for all Royal plugins of the server. What players had on
-profiles stays stored and hidden; `/royalcontests hand-back <player> <profile>` gives it back.
+profiles stays stored and hidden; `/royalcontests hand-back <player> <profile>` gives it back. **Only confirm when no
+server on that database runs RoyalSkyblock any more.**
 
 Servers that share a MySQL database have to be stopped and updated together.
 
