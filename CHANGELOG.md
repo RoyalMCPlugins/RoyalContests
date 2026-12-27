@@ -1,3 +1,41 @@
+## 2026.52.2 - 2026-12-26
+
+With RoyalSkyblock, personal bests, stats and past contests now belong to the profile, like rewards and medals. Without RoyalSkyblock, contests work as before.
+
+### Before you update
+- **Back up `plugins/RoyalContests/` and your database first.** The first start adds new tables and a column. Without RoyalSkyblock you can still go back to 2026.52.1. With RoyalSkyblock, restore your backup to go back.
+- Servers that share one database have to be stopped and updated together. On MySQL, the database user needs the rights `CREATE`, `ALTER` and `DROP`.
+- **With RoyalSkyblock you need RoyalSkyblock 2026.52.2 or newer**, best 2026.52.4. With an older one, scores, rewards and medals stay closed, and the console says why.
+- No new settings. `messages.yml` is not changed, so the help of `/royalcontests` does not list the new commands on existing servers. They work anyway.
+
+**If you already use RoyalSkyblock:** rewards and medals stay on their profiles. Everything that was stored per player, such as personal bests and stats, moves once to the oldest profile the player owns that isn't Ironman. This happens by itself when they join.
+
+**If you add RoyalSkyblock later:** rewards, medals and records from before move the same way.
+
+- These old things never go onto an Ironman profile. Players who only have Ironman profiles get a message, and their things wait until they have another profile.
+- A copy is made before the first move: `data.db.before-profiles`, or tables ending in `_before_profiles` on MySQL.
+- On MySQL the move starts five minutes after the first start. Until then, players with old data can't score or claim. If some of your servers on that database don't have RoyalSkyblock, start those first.
+- Sometimes nothing moves by itself, for example when a server without RoyalSkyblock used the same database in the last 30 days. The console then says so. `/royalcontests old-data` lists the players, and `/royalcontests old-data <player>` moves one.
+
+**If you removed RoyalSkyblock, or remove it one day:** when RoyalSkyblock is missing on a server that used it, scores, rewards and medals stay closed. If you removed it earlier and its folder is still in `plugins`, this can also happen right after this update.
+
+- If it is gone for good, run `/royalcontests skyblock-removed confirm` and restart. This counts for all Royal plugins on that server. Then every player has one set again.
+- **Only confirm when no server on that database runs RoyalSkyblock any more.**
+- What players had on profiles stays stored. `/royalcontests hand-back <player>` lists the profiles, and `/royalcontests hand-back <player> <profile>` gives one back.
+
+### Features
+- With RoyalSkyblock, `/contests` shows the stats, personal bests and past contests of the profile the player is on. The all-time leaderboards show each player once, with their best profile.
+- When a player leaves a coop and gets their things on their own profile, their records go along. With `settlement: forfeit` in RoyalSkyblock they don't, and nobody else gets them.
+- With EconGuard 2026.52.2, the coins from rewards are reported with the profile. EconGuard stays optional.
+- For developers: `RoyalContestsApi.profile(uuid)`, and the profile of each player in `ContestEndEvent`.
+
+### Fixes
+- Rewards and medals are handled more safely when a player switches profile, leaves a coop, or the database is away for a moment.
+
+### Not tested
+- MariaDB. RoyalSkyblock profiles were tested on SQLite and MySQL 8.4.
+- The automatic move of old data on a live server with MySQL. It was tested with SQLite.
+
 ## 2026.52.1 - 2026-12-25
 
 ### Before you update
